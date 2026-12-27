@@ -19,6 +19,6 @@ pub fn restart_as_admin(view: &str) -> Result<(), String> {
     let file = HSTRING::from(exe.as_os_str());
     let r = unsafe { ShellExecuteW(None, w!("runas"), &file, &params, None, SW_SHOWNORMAL) };
     // Werte > 32 bedeuten Erfolg.
-    if r.0 as isize > 32 { Ok(()) } else { Err("Start als Administrator abgebrochen".into()) }
+    if r.0 as isize > 32 { Ok(()) } else { Err(t!("Start als Administrator abgebrochen", "Restart as administrator was cancelled").into()) }
 }
 

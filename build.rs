@@ -12,7 +12,7 @@ fn main() {
         .set("FileDescription", "FerroTasks")
         .set("InternalName", "FerroTasks")
         .set("OriginalFilename", "FerroTasks.exe")
-        .set("LegalCopyright", "MIT-Lizenz");
+        .set("LegalCopyright", "MIT License");
     if let Err(e) = res.compile() {
         // Ohne Resource-Compiler trotzdem bauen – nur eben ohne EXE-Icon.
         println!("cargo:warning=Icon konnte nicht eingebettet werden: {e}");

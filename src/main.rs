@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
 mod app;
 mod autostart;
 mod autostart_more;
@@ -26,11 +28,12 @@ use std::sync::Arc;
 fn main() {
     std::panic::set_hook(Box::new(|i| {
         net::stop();
-        let text = format!("Programmfehler: {i}");
+        let text = tf!("Programmfehler: {i}", "Program error: {i}");
         let file = std::env::temp_dir().join("FerroTasks.log");
         let _ = std::fs::write(&file, &text);
         message(&format!("{text}\n\nLog: {}", file.display()));
     }));
+    lang::from_windows();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Neustart als Administrator: warten, bis das alte Fenster zu ist.
     if let Some(pid) = args.iter().find_map(|a| a.strip_prefix("--wait-pid=")?.parse().ok()) {
@@ -47,7 +50,7 @@ fn main() {
             }
         }
     }
-    message(&format!("FerroTasks konnte die Oberfläche nicht starten.\n\n{e}"));
+    message(&tf!("FerroTasks konnte die Oberfläche nicht starten.\n\n{e}", "FerroTasks could not start its window.\n\n{e}"));
 }
 
 fn run(fallback: bool, updated: bool) -> eframe::Result {

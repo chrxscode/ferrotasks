@@ -94,6 +94,9 @@ impl TasksApp {
     pub fn new(cc: &eframe::CreationContext<'_>, updated: bool) -> Self {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         style(&cc.egui_ctx);
+        if let Some(s) = cc.storage {
+            crate::lang::load(s);
+        }
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
@@ -119,7 +122,7 @@ impl TasksApp {
             hover_list: false,
             icons: HashMap::new(),
             confirm: None,
-            message: updated.then(|| (format!("FerroTasks ist jetzt auf Version {}", crate::update::current_version()), false, Instant::now())),
+            message: updated.then(|| (tf!("FerroTasks ist jetzt auf Version {}", "FerroTasks is now on version {}", crate::update::current_version()), false, Instant::now())),
             update: crate::update_ui::Updates::new(cc),
             admin: crate::elevate::is_admin(),
             neighbour: std::env::current_exe().ok().map(|p| p.with_file_name("FerroFiles.exe")).filter(|p| p.is_file()),
@@ -171,9 +174,9 @@ impl TasksApp {
                 }
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (icon, name, about, sort) in [
-                    (Icon::Cpu, "Prozessor", Metric::Cpu, Sort::Cpu),
-                    (Icon::Gpu, "Grafik", Metric::Gpu, Sort::Gpu),
-                    (Icon::Memory, "Speicher", Metric::Mem, Sort::Mem),
+                    (Icon::Cpu, t!("Prozessor", "CPU"), Metric::Cpu, Sort::Cpu),
+                    (Icon::Gpu, t!("Grafik", "GPU"), Metric::Gpu, Sort::Gpu),
+                    (Icon::Memory, t!("Speicher", "Memory"), Metric::Mem, Sort::Mem),
                 ] {
                     if glass::item(ui, icon, name, self.processes() && self.about == about, true).clicked() {
                         if !self.processes() {
@@ -186,33 +189,33 @@ impl TasksApp {
                     }
                 }
                 // Erneutes Klicken liest neu ein.
-                if glass::item(ui, Icon::Power, "Autostart", self.startup.is_some(), true).clicked() {
+                if glass::item(ui, Icon::Power, t!("Autostart", "Startup"), self.startup.is_some(), true).clicked() {
                     self.startup = Some(crate::autostart_ui::Startup::open());
                     self.services = None;
                     self.filter.clear();
                 }
-                if glass::item(ui, Icon::Services, "Dienste", self.services.is_some(), true).clicked() && self.services.is_none() {
+                if glass::item(ui, Icon::Services, t!("Dienste", "Services"), self.services.is_some(), true).clicked() && self.services.is_none() {
                     self.services = Some(crate::services_ui::View::open(ui.ctx()));
                     self.startup = None;
                     self.filter.clear();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if glass::icon_button(ui, Icon::Close, "Schließen", true, false).clicked() {
+                    if glass::icon_button(ui, Icon::Close, t!("Schließen", "Close"), true, false).clicked() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     }
-                    let (icon, name) = if maximized { (Icon::Restore, "Verkleinern") } else { (Icon::Square, "Maximieren") };
+                    let (icon, name) = if maximized { (Icon::Restore, t!("Verkleinern", "Restore")) } else { (Icon::Square, t!("Maximieren", "Maximize")) };
                     if glass::icon_button(ui, icon, name, true, false).clicked() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximized));
                     }
-                    if glass::icon_button(ui, Icon::Minus, "Minimieren", true, false).clicked() {
+                    if glass::icon_button(ui, Icon::Minus, t!("Minimieren", "Minimize"), true, false).clicked() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
                     }
-                    if glass::icon_button(ui, Icon::Info, "Über FerroTasks und Updates", true, false).clicked() {
+                    if glass::icon_button(ui, Icon::Info, t!("Über FerroTasks und Updates", "About FerroTasks and updates"), true, false).clicked() {
                         self.update.open = true;
                     }
                     if self.admin {
-                        ui.label(RichText::new("Admin").size(11.5).color(MUTED)).on_hover_text("FerroTasks läuft mit Administratorrechten");
+                        ui.label(RichText::new("Admin").size(11.5).color(MUTED)).on_hover_text(t!("FerroTasks läuft mit Administratorrechten", "FerroTasks is running as administrator"));
                     }
                 });
             });
@@ -222,7 +225,7 @@ impl TasksApp {
     fn verdict(&self, ui: &mut egui::Ui, s: &State) {
         ui.add_space(8.0);
         let v = s.point(self.at).map(|p| monitor::verdict(p, &s.apps, s.mem_total, self.at.is_none(), self.about));
-        let (who, text, detail) = v.map_or((None, "Erste Messung läuft …".into(), " ".into()), |v| (v.who, v.text, v.detail));
+        let (who, text, detail) = v.map_or((None, t!("Erste Messung läuft …", "Taking the first reading …").into(), " ".into()), |v| (v.who, v.text, v.detail));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(w) = who {
@@ -298,13 +301,13 @@ impl TasksApp {
         let put = |x: f32, a: Align2, t: String, c: Color32| {
             ui.painter().text(pos2(x, line.center().y), a, t, font.clone(), c)
         };
-        let l = put(line.left(), Align2::LEFT_CENTER, "vor 10 Minuten".into(), MUTED);
-        let rr = put(line.right(), Align2::RIGHT_CENTER, "jetzt".into(), if self.at.is_none() { Color32::WHITE } else { MUTED });
+        let l = put(line.left(), Align2::LEFT_CENTER, t!("vor 10 Minuten", "10 minutes ago").into(), MUTED);
+        let rr = put(line.right(), Align2::RIGHT_CENTER, t!("jetzt", "now").into(), if self.at.is_none() { Color32::WHITE } else { MUTED });
         if let Some(t) = self.at {
             let secs = (now - t).as_secs();
             let clock = jiff::Timestamp::try_from(std::time::SystemTime::now() - Duration::from_secs(secs)).map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M:%S").to_string()).unwrap_or_default();
-            let t = if secs >= 60 { format!("vor {} min {} s, {clock} Uhr", secs / 60, secs % 60) } else { format!("vor {secs} s, {clock} Uhr") };
-            let half = 78.0;
+            let t = if secs >= 60 { tf!("vor {} min {} s, {clock} Uhr", "{} min {} s ago, {clock}", secs / 60, secs % 60) } else { tf!("vor {secs} s, {clock} Uhr", "{secs} s ago, {clock}") };
+            let half = 80.0;
             let cx = cx.clamp(l.right() + half + 8.0, (rr.left() - half - 8.0).max(l.right() + half + 8.0));
             put(cx, Align2::CENTER_CENTER, t, Color32::WHITE);
         }
@@ -355,7 +358,7 @@ impl TasksApp {
                     .procs
                     .iter()
                     .filter(|p| p.app == app)
-                    .map(|p| Line { sel: Sel::Proc(app, p.pid, p.created), label: format!("Prozess {}", p.pid), count: 1, lock, cpu: p.cpu, gpu: p.gpu, mem: p.mem, io: p.io, net: p.net })
+                    .map(|p| Line { sel: Sel::Proc(app, p.pid, p.created), label: tf!("Prozess {}", "Process {}", p.pid), count: 1, lock, cpu: p.cpu, gpu: p.gpu, mem: p.mem, io: p.io, net: p.net })
                     .collect();
                 kids.sort_by(|a, b| b.mem.cmp(&a.mem));
                 out.extend(kids);
@@ -382,24 +385,24 @@ impl TasksApp {
     fn tools(&mut self, ui: &mut egui::Ui, s: &State) {
         ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
-            self.search(ui, "Programm suchen");
-            if self.at.is_some() && glass::item(ui, Icon::Play, "Zu jetzt", false, true).clicked() {
+            self.search(ui, t!("Programm suchen", "Search programs"));
+            if self.at.is_some() && glass::item(ui, Icon::Play, t!("Zu jetzt", "Back to now"), false, true).clicked() {
                 self.at = None;
             }
             let app = self.sel.and_then(|x| s.apps.get(x.app() as usize));
             let ready = self.at.is_none() && app.is_some_and(|a| a.lock.is_none());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = glass::item(ui, Icon::Stop, "Beenden", false, ready);
+                let r = glass::item(ui, Icon::Stop, t!("Beenden", "End task"), false, ready);
                 if self.at.is_some() {
-                    r.on_hover_text("Im Rückblick lässt sich nichts beenden");
+                    r.on_hover_text(t!("Im Rückblick lässt sich nichts beenden", "Nothing can be ended while looking back"));
                 } else if let Some(l) = app.and_then(|a| a.lock) {
                     r.on_hover_text(format!("{} {}", app.unwrap().label, l.text()));
-                } else if r.on_hover_text("Ausgewähltes beenden (Entf)").clicked() {
+                } else if r.on_hover_text(t!("Ausgewähltes beenden (Entf)", "End selected (Del)")).clicked() {
                     self.ask_kill(s);
                 }
                 let path = app.and_then(|a| a.path.clone());
                 let ferro = self.ferrofiles(s);
-                let text = if ferro.is_some() { "In FerroFiles zeigen" } else { "Ordner öffnen" };
+                let text = if ferro.is_some() { t!("In FerroFiles zeigen", "Show in FerroFiles") } else { t!("Ordner öffnen", "Open folder") };
                 if glass::item(ui, Icon::Folder, text, false, path.is_some()).clicked() {
                     self.show_folder(&path.unwrap(), ferro);
                 }
@@ -420,7 +423,7 @@ impl TasksApp {
             _ => std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn(),
         };
         if let Err(e) = r {
-            self.say(format!("Ordner lässt sich nicht öffnen: {e}"), false);
+            self.say(tf!("Ordner lässt sich nicht öffnen: {e}", "The folder could not be opened: {e}"), false);
         }
     }
 
@@ -434,10 +437,10 @@ impl TasksApp {
         let mut kill = false;
         let mut menu = self.menu;
         popup(ctx, &mut menu, |ui| {
-            kill = glass::menu_item(ui, Icon::Stop, if matches!(sel, Sel::Proc(..)) { "Prozess beenden" } else { "Beenden" }, live && app.lock.is_none());
+            kill = glass::menu_item(ui, Icon::Stop, if matches!(sel, Sel::Proc(..)) { t!("Prozess beenden", "End process") } else { t!("Beenden", "End task") }, live && app.lock.is_none());
             if many {
                 let open = self.open.contains(&sel.app());
-                if glass::menu_item(ui, if open { Icon::ChevronDown } else { Icon::Chevron }, if open { "Prozesse zuklappen" } else { "Prozesse anzeigen" }, true) && !self.open.remove(&sel.app()) {
+                if glass::menu_item(ui, if open { Icon::ChevronDown } else { Icon::Chevron }, if open { t!("Prozesse zuklappen", "Hide processes") } else { t!("Prozesse anzeigen", "Show processes") }, true) && !self.open.remove(&sel.app()) {
                     self.open.insert(sel.app());
                 }
             }
@@ -452,15 +455,15 @@ impl TasksApp {
     /// Menüpunkte rund um die Programmdatei
     pub(crate) fn file_items(&mut self, ui: &mut egui::Ui, path: Option<&Path>, ferro: Option<PathBuf>) {
         let there = path.is_some();
-        if glass::menu_item(ui, Icon::Folder, if ferro.is_some() { "In FerroFiles zeigen" } else { "Ordner öffnen" }, there) {
+        if glass::menu_item(ui, Icon::Folder, if ferro.is_some() { t!("In FerroFiles zeigen", "Show in FerroFiles") } else { t!("Ordner öffnen", "Open folder") }, there) {
             self.show_folder(path.unwrap(), ferro);
         }
-        if glass::menu_item(ui, Icon::Copy, "Pfad kopieren", there) {
+        if glass::menu_item(ui, Icon::Copy, t!("Pfad kopieren", "Copy path"), there) {
             ui.ctx().copy_text(path.unwrap().display().to_string());
-            self.say("Pfad kopiert", false);
+            self.say(t!("Pfad kopiert", "Path copied"), false);
         }
-        if glass::menu_item(ui, Icon::Info, "Eigenschaften", there) && !sys::properties(path.unwrap()) {
-            self.say("Die Eigenschaften lassen sich nicht öffnen", false);
+        if glass::menu_item(ui, Icon::Info, t!("Eigenschaften", "Properties"), there) && !sys::properties(path.unwrap()) {
+            self.say(t!("Die Eigenschaften lassen sich nicht öffnen", "The properties could not be opened"), false);
         }
     }
 
@@ -473,20 +476,20 @@ impl TasksApp {
         }
         let procs: Vec<Proc> = s.procs.iter().filter(|p| p.app == sel.app() && !matches!(sel, Sel::Proc(_, pid, c) if (pid, c) != (p.pid, p.created))).copied().collect();
         if procs.is_empty() {
-            self.say("Das läuft nicht mehr", false);
+            self.say(t!("Das läuft nicht mehr", "That is no longer running"), false);
             return;
         }
         let text = match (sel, procs.len()) {
-            (Sel::Proc(_, pid, _), _) => format!("Prozess {pid} von „{}“ beenden?", app.label),
-            (_, 1) => format!("„{}“ beenden?", app.label),
-            (_, n) => format!("„{}“ mit allen {n} Prozessen beenden?", app.label),
+            (Sel::Proc(_, pid, _), _) => tf!("Prozess {pid} von „{}“ beenden?", "End process {pid} of “{}”?", app.label),
+            (_, 1) => tf!("„{}“ beenden?", "End “{}”?", app.label),
+            (_, n) => tf!("„{}“ mit allen {n} Prozessen beenden?", "End “{}” and all {n} of its processes?", app.label),
         };
         self.confirm = Some(Confirm { text, procs });
     }
 
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.confirm else { return };
-        let Some(go) = ask(ctx, &c.text, "Nicht Gespeichertes geht dabei verloren.", "Beenden") else { return };
+        let Some(go) = ask(ctx, &c.text, t!("Nicht Gespeichertes geht dabei verloren.", "Unsaved work will be lost."), t!("Beenden", "End task")) else { return };
         let c = self.confirm.take().unwrap();
         if !go {
             return;
@@ -495,11 +498,11 @@ impl TasksApp {
         let n = |e: Result<(), KillError>| results.iter().filter(|r| **r == e).count();
         let (denied, critical) = (n(Err(KillError::Denied)), n(Err(KillError::Critical)));
         if critical > 0 {
-            self.say("Das braucht Windows zum Laufen, es wurde nicht beendet", false);
+            self.say(t!("Das braucht Windows zum Laufen, es wurde nicht beendet", "Windows needs this to run, so it was not ended"), false);
         } else if denied > 0 {
-            self.say(format!("{denied} von {} ließen sich nicht beenden", results.len()), !self.admin);
+            self.say(tf!("{denied} von {} ließen sich nicht beenden", "{denied} of {} could not be ended", results.len()), !self.admin);
         } else {
-            self.say("Beendet", false);
+            self.say(t!("Beendet", "Ended"), false);
             self.sel = None;
         }
     }
@@ -508,7 +511,7 @@ impl TasksApp {
         if let Some(t) = self.icons.get(path) {
             return t.clone();
         }
-        let t = crate::icons::shell_icon(path).map(|i| ctx.load_texture("programm", i, egui::TextureOptions::LINEAR));
+        let t = crate::icons::shell_icon(path).map(|i| ctx.load_texture("icon", i, egui::TextureOptions::LINEAR));
         self.icons.insert(path.to_path_buf(), t.clone());
         t
     }
@@ -523,22 +526,22 @@ impl TasksApp {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
             let right = |i: usize| head.right() - 14.0 - COLS[i + 1..].iter().sum::<f32>();
             let mut cols = vec![(Sort::Name, "Name", Rect::from_min_max(head.min, pos2(head.left() + 90.0, head.bottom())))];
-            for (i, (sort, name)) in [(Sort::Cpu, "CPU"), (Sort::Gpu, "Grafik"), (Sort::Mem, "Speicher"), (Sort::Io, "Ein-/Ausgabe"), (Sort::Net, "Netzwerk")].into_iter().enumerate() {
+            for (i, (sort, name)) in [(Sort::Cpu, "CPU"), (Sort::Gpu, t!("Grafik", "GPU")), (Sort::Mem, t!("Speicher", "Memory")), (Sort::Io, t!("Ein-/Ausgabe", "Disk and I/O")), (Sort::Net, t!("Netzwerk", "Network"))].into_iter().enumerate() {
                 cols.push((sort, name, Rect::from_min_max(pos2(right(i) - COLS[i] + 8.0, head.top()), pos2(right(i) + 8.0, head.bottom()))));
             }
             for (sort, name, rect) in cols {
                 let mut r = ui.interact(rect, egui::Id::unique(("head", name)), Sense::click());
                 if sort == Sort::Gpu {
-                    r = r.on_hover_text("Das am stärksten ausgelastete Rechenwerk der Grafikkarte zählt, zum Beispiel 3D oder Video");
+                    r = r.on_hover_text(t!("Das am stärksten ausgelastete Rechenwerk der Grafikkarte zählt, zum Beispiel 3D oder Video", "Shows the busiest engine of the graphics card, for example 3D or video"));
                 }
                 if sort == Sort::Io {
-                    r = r.on_hover_text("Alles, was das Programm liest und schreibt, vor allem auf Datenträger");
+                    r = r.on_hover_text(t!("Alles, was das Programm liest und schreibt, vor allem auf Datenträger", "Everything the program reads and writes, mostly on drives"));
                 }
                 let locked = sort == Sort::Net && !s.net_known;
                 if locked {
-                    r = r.on_hover_text("Netzwerk je Programm zeigt Windows nur Administratoren. Klicken für den Neustart");
+                    r = r.on_hover_text(t!("Netzwerk je Programm zeigt Windows nur Administratoren. Klicken für den Neustart", "Windows shows network use per program to administrators only. Click to restart"));
                     if r.clicked() {
-                        self.say(if self.admin { "Netzwerk je Programm lässt sich hier nicht messen" } else { "Netzwerk je Programm braucht Administratorrechte" }, !self.admin);
+                        self.say(if self.admin { t!("Netzwerk je Programm lässt sich hier nicht messen", "Network use per program can’t be measured here") } else { t!("Netzwerk je Programm braucht Administratorrechte", "Network use per program needs administrator rights") }, !self.admin);
                     }
                 } else if r.clicked() {
                     if self.sort == sort { self.desc = !self.desc } else { (self.sort, self.desc) = (sort, sort != Sort::Name) }
@@ -557,7 +560,7 @@ impl TasksApp {
             // Erst nach dem Verlassen wird neu sortiert.
             self.hover_list = hover;
             if lines.is_empty() {
-                let t = if s.history.is_empty() { "Erste Messung läuft …" } else { "Kein Programm mit diesem Namen" };
+                let t = if s.history.is_empty() { t!("Erste Messung läuft …", "Taking the first reading …") } else { t!("Kein Programm mit diesem Namen", "No program with this name") };
                 ui.add_space(10.0);
                 ui.label(RichText::new(format!("  {t}")).color(MUTED));
                 return;
@@ -625,7 +628,7 @@ impl TasksApp {
         if l.lock.is_some() && !kid {
             glass::paint_icon(&p, Rect::from_center_size(pos2(x + 7.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
         }
-        let percent = |v: f32| (format!("{} %", dec(v)), if v >= 25.0 { ACCENT } else if v >= 0.05 { Color32::from_rgb(0xF1, 0xF1, 0xF3) } else { white(95) });
+        let percent = |v: f32| (tf!("{} %", "{}%", dec(v)), if v >= 25.0 { ACCENT } else if v >= 0.05 { Color32::from_rgb(0xF1, 0xF1, 0xF3) } else { white(95) });
         let gpu_known = s.point(self.at).is_some_and(|p| p.gpu.is_some());
         let vals = [
             percent(l.cpu),
@@ -639,7 +642,7 @@ impl TasksApp {
             p.text(pos2(rx, mid), Align2::RIGHT_CENTER, t, font.clone(), c);
             rx -= COLS[i];
         }
-        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, format!("{}, {} Prozent, {}", l.label, dec(l.cpu), bytes(l.mem))));
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, tf!("{}, {} Prozent, {}", "{}, {} percent, {}", l.label, dec(l.cpu), bytes(l.mem))));
         // Hinweis nur über dem Namen, sonst verdeckt er die Werte.
         let over_name = ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| m.x > toggle.right() && m.x < x + 20.0);
         if !over_name {
@@ -662,28 +665,28 @@ impl TasksApp {
                 }
                 if let Some((m, denied, _)) = &self.message {
                     ui.label(RichText::new(m).size(12.0).color(Color32::WHITE));
-                    if *denied && ui.button(RichText::new("Als Administrator neu starten").size(12.0).color(ACCENT)).on_hover_text("Der bisherige Verlauf geht dabei verloren").clicked() {
+                    if *denied && ui.button(RichText::new(t!("Als Administrator neu starten", "Restart as administrator")).size(12.0).color(ACCENT)).on_hover_text(t!("Der bisherige Verlauf geht dabei verloren", "The recorded history will be lost")).clicked() {
                         restart = true;
                     }
                 } else if let Some(v) = self.update.news() {
-                    if ui.button(RichText::new(format!("Version {v} ist da")).size(12.0).color(ACCENT)).clicked() {
+                    if ui.button(RichText::new(tf!("Version {v} ist da", "Version {v} is available")).size(12.0).color(ACCENT)).clicked() {
                         self.update.open = true;
                     }
                 } else if let Some(p) = s.point(self.at) {
                     let procs: u32 = p.rows.iter().map(|r| r.count as u32).sum();
-                    ui.label(small(format!("{} Programme, {procs} Prozesse", p.rows.len())));
+                    ui.label(small(tf!("{} Programme, {procs} Prozesse", "{} programs, {procs} processes", p.rows.len())));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // Ein langer Hinweis bekommt die ganze Zeile.
                     let room = self.message.as_ref().is_none_or(|m| !m.1 && ui.ctx().content_rect().width() > 800.0);
                     if let Some(p) = s.point(self.at).filter(|_| room) {
                         ui.spacing_mut().item_spacing.x = 18.0;
-                        ui.label(small(format!("Netzwerk {}", rate(p.net))));
-                        ui.label(small(format!("Speicher {} von {}", bytes(p.mem), bytes(s.mem_total))));
+                        ui.label(small(tf!("Netzwerk {}", "Network {}", rate(p.net))));
+                        ui.label(small(tf!("Speicher {} von {}", "Memory {} of {}", bytes(p.mem), bytes(s.mem_total))));
                         if let Some(g) = p.gpu {
-                            ui.label(small(format!("Grafik {} %", g.round())));
+                            ui.label(small(tf!("Grafik {} %", "GPU {}%", g.round())));
                         }
-                        ui.label(small(format!("Prozessor {} %", p.cpu.round())));
+                        ui.label(small(tf!("Prozessor {} %", "CPU {}%", p.cpu.round())));
                     }
                 });
             });
@@ -724,6 +727,7 @@ impl TasksApp {
 impl eframe::App for TasksApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.update.save(storage);
+        crate::lang::save(storage);
     }
 
     fn on_exit(&mut self) {
@@ -789,8 +793,14 @@ impl eframe::App for TasksApp {
         drop(s);
         self.confirm_ui(&ctx);
         self.services_ask(&ctx);
+        let english = crate::lang::english();
         if let Some(m) = self.update.show(&ctx) {
             self.say(m, false);
+        }
+        if english != crate::lang::english() {
+            shared.lock().unwrap().rename();
+            self.message = None;
+            ctx.request_repaint();
         }
         self.resize(&ctx);
     }
@@ -826,7 +836,7 @@ pub(crate) fn ask(ctx: &egui::Context, title: &str, detail: &str, yes: &str) -> 
             if ui.button(RichText::new(yes).color(ACCENT)).clicked() {
                 go = Some(true);
             }
-            let b = ui.button("Abbrechen");
+            let b = ui.button(t!("Abbrechen", "Cancel"));
             if b.clicked() {
                 go = Some(false);
             }

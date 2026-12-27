@@ -24,10 +24,10 @@ pub enum Lock {
 impl Lock {
     pub fn text(self) -> &'static str {
         match self {
-            Lock::Windows => "gehört zu Windows und wird nur angezeigt",
-            Lock::Security => "schützt den PC und wird nur angezeigt",
-            Lock::AntiCheat => "ist durch Anti-Cheat geschützt und wird nur angezeigt",
-            Lock::Myself => "ist dieses Fenster",
+            Lock::Windows => t!("gehört zu Windows und wird nur angezeigt", "is part of Windows and can only be viewed"),
+            Lock::Security => t!("schützt den PC und wird nur angezeigt", "protects this PC and can only be viewed"),
+            Lock::AntiCheat => t!("ist durch Anti-Cheat geschützt und wird nur angezeigt", "is protected by anti-cheat and can only be viewed"),
+            Lock::Myself => t!("ist dieses Fenster", "is this window"),
         }
     }
 }
@@ -243,15 +243,34 @@ fn group(procs: &[Proc]) -> Box<[Row]> {
     map.into_values().collect()
 }
 
+/// Eigene Namen für Teile von Windows, je nach Sprache
+fn own_name(exe: &str) -> Option<&'static str> {
+    Some(match exe.to_lowercase().as_str() {
+        "svchost.exe" => t!("Windows-Dienste", "Windows services"),
+        "system" => t!("Windows-Kern", "Windows kernel"),
+        "memory compression" => t!("Komprimierter Speicher", "Compressed memory"),
+        "msmpeng.exe" => "Microsoft Defender",
+        _ => return None,
+    })
+}
+
+impl State {
+    /// Nach einem Wechsel der Sprache
+    pub fn rename(&mut self) {
+        for a in &mut self.apps {
+            if let Some(n) = own_name(&a.exe) {
+                a.label = n.into();
+            }
+        }
+    }
+}
+
 fn describe(p: &RawProc, path: Option<String>) -> App {
     let lock = lock_of(&p.name, path.as_deref(), p.session, p.pid);
     let stem = p.name.strip_suffix(".exe").or(p.name.strip_suffix(".EXE")).unwrap_or(&p.name);
-    let label = match p.name.to_lowercase().as_str() {
-        "svchost.exe" => "Windows-Dienste".into(),
-        "system" => "Windows-Kern".into(),
-        "memory compression" => "Komprimierter Speicher".into(),
-        "msmpeng.exe" => "Microsoft Defender".into(),
-        _ => path.as_deref().and_then(|p| sys::description(Path::new(p))).unwrap_or_else(|| stem.to_string()),
+    let label = match own_name(&p.name) {
+        Some(n) => n.into(),
+        None => path.as_deref().and_then(|p| sys::description(Path::new(p))).unwrap_or_else(|| stem.to_string()),
     };
     App { label, exe: p.name.clone(), path: path.map(PathBuf::from), lock }
 }
@@ -301,53 +320,54 @@ pub fn verdict(p: &Point, apps: &[App], mem_total: u64, live: bool, about: Metri
     let used = p.mem as f64 / mem_total.max(1) as f64;
     let busy = p.cpu >= 70.0;
     if about == Metric::Mem || (about == Metric::Cpu && used > 0.92 && !busy) {
-        let Some(r) = mem_top else { return Verdict { who: None, text: "Noch keine Werte".into(), detail: String::new() } };
+        let Some(r) = mem_top else { return Verdict { who: None, text: t!("Noch keine Werte", "No readings yet").into(), detail: String::new() } };
         return if used > 0.92 {
-            let detail = format!("Am meisten belegt {}: {}. Belegt sind {} von {}.", label(r), bytes(r.mem), bytes(p.mem), bytes(mem_total));
-            Verdict { who: None, text: say("Der Arbeitsspeicher ist fast voll", "Der Arbeitsspeicher war fast voll"), detail }
+            let detail = tf!("Am meisten belegt {}: {}. Belegt sind {} von {}.", "{} uses the most: {}. {} of {} are in use.", label(r), bytes(r.mem), bytes(p.mem), bytes(mem_total));
+            Verdict { who: None, text: say(t!("Der Arbeitsspeicher ist fast voll", "Memory is almost full"), t!("Der Arbeitsspeicher war fast voll", "Memory was almost full")), detail }
         } else {
-            let detail = format!("{} von {} sind belegt, davon {} durch dieses Programm.", bytes(p.mem), bytes(mem_total), bytes(r.mem));
-            Verdict { who: Some(label(r)), text: say("belegt den meisten Speicher", "belegte den meisten Speicher"), detail }
+            let detail = tf!("{} von {} sind belegt, davon {} durch dieses Programm.", "{} of {} are in use, {} of that by this program.", bytes(p.mem), bytes(mem_total), bytes(r.mem));
+            Verdict { who: Some(label(r)), text: say(t!("belegt den meisten Speicher", "uses the most memory"), t!("belegte den meisten Speicher", "used the most memory")), detail }
         };
     }
     if let (Some(total), Some(r)) = (p.gpu, gpu_top) {
-        let share = format!("{} % der Grafikkarte, insgesamt {} %.", r.gpu.round(), total.round());
+        let share = tf!("{} % der Grafikkarte, insgesamt {} %.", "{}% of the graphics card, {}% in total.", r.gpu.round(), total.round());
         if total >= 90.0 && r.gpu >= 50.0 && (about == Metric::Gpu || !busy) {
-            return Verdict { who: Some(label(r)), text: say("lastet die Grafikkarte aus", "hat die Grafikkarte ausgelastet"), detail: share };
+            return Verdict { who: Some(label(r)), text: say(t!("lastet die Grafikkarte aus", "is maxing out the graphics card"), t!("hat die Grafikkarte ausgelastet", "maxed out the graphics card")), detail: share };
         }
         // Auch in der Prozessor-Ansicht nicht „bremst nichts“ sagen, wenn die Grafikkarte viel tut.
         let strong = total >= 70.0 && r.gpu >= 50.0 && !busy;
         if about == Metric::Gpu || strong {
             return if r.gpu >= 25.0 {
-                Verdict { who: Some(label(r)), text: say("beschäftigt die Grafikkarte", "hat die Grafikkarte beschäftigt"), detail: share }
+                Verdict { who: Some(label(r)), text: say(t!("beschäftigt die Grafikkarte", "is keeping the graphics card busy"), t!("hat die Grafikkarte beschäftigt", "kept the graphics card busy")), detail: share }
             } else {
-                let detail = if r.gpu < 0.05 { "Kein Programm nutzt sie nennenswert.".into() } else { format!("Am meisten {} {} mit {} %.", say("nutzt sie", "nutzte sie"), label(r), dec(r.gpu)) };
-                Verdict { who: None, text: say("Die Grafikkarte hat wenig zu tun", "Die Grafikkarte hatte wenig zu tun"), detail }
+                let detail = if r.gpu < 0.05 { t!("Kein Programm nutzt sie nennenswert.", "No program is using it to speak of.").into() } else { if live { tf!("Am meisten nutzt sie {} mit {} %.", "{} uses it the most, at {}%.", label(r), dec(r.gpu)) } else { tf!("Am meisten nutzte sie {} mit {} %.", "{} used it the most, at {}%.", label(r), dec(r.gpu)) } };
+                Verdict { who: None, text: say(t!("Die Grafikkarte hat wenig zu tun", "The graphics card has little to do"), t!("Die Grafikkarte hatte wenig zu tun", "The graphics card had little to do")), detail }
             };
         }
     } else if about == Metric::Gpu {
-        return Verdict { who: None, text: "Zur Grafikkarte gibt es keine Werte".into(), detail: "Direkt nach dem Start dauert es ein paar Sekunden. Manche Systeme melden nichts.".into() };
+        return Verdict { who: None, text: t!("Zur Grafikkarte gibt es keine Werte", "There are no readings for the graphics card").into(), detail: t!("Direkt nach dem Start dauert es ein paar Sekunden. Manche Systeme melden nichts.", "Right after startup this takes a few seconds. Some systems report nothing.").into() };
     }
-    let Some(r) = cpu_top else { return Verdict { who: None, text: "Noch keine Werte".into(), detail: String::new() } };
-    let share = format!("{} % der Rechenleistung, insgesamt {} %.", r.cpu.round(), p.cpu.round());
+    let Some(r) = cpu_top else { return Verdict { who: None, text: t!("Noch keine Werte", "No readings yet").into(), detail: String::new() } };
+    let share = tf!("{} % der Rechenleistung, insgesamt {} %.", "{}% of the processing power, {}% in total.", r.cpu.round(), p.cpu.round());
     if p.cpu >= 70.0 && r.cpu >= 25.0 {
-        Verdict { who: Some(label(r)), text: if live { "bremst gerade den PC" } else { "hat den PC gebremst" }.into(), detail: share }
+        Verdict { who: Some(label(r)), text: if live { t!("bremst gerade den PC", "is slowing down your PC") } else { t!("hat den PC gebremst", "was slowing down your PC") }.into(), detail: share }
     } else if p.cpu >= 70.0 {
-        Verdict { who: None, text: if live { "Viele Programme arbeiten gleichzeitig" } else { "Viele Programme haben gleichzeitig gearbeitet" }.into(), detail: format!("Insgesamt {} %, am meisten {} mit {} %.", p.cpu.round(), label(r), dec(r.cpu)) }
+        Verdict { who: None, text: if live { t!("Viele Programme arbeiten gleichzeitig", "Many programs are working at once") } else { t!("Viele Programme haben gleichzeitig gearbeitet", "Many programs were working at once") }.into(), detail: tf!("Insgesamt {} %, am meisten {} mit {} %.", "{}% in total, most of it {} at {}%.", p.cpu.round(), label(r), dec(r.cpu)) }
     } else if r.cpu >= 25.0 {
-        Verdict { who: Some(label(r)), text: if live { "arbeitet gerade viel" } else { "hat viel gearbeitet" }.into(), detail: share }
+        Verdict { who: Some(label(r)), text: if live { t!("arbeitet gerade viel", "is working hard") } else { t!("hat viel gearbeitet", "was working hard") }.into(), detail: share }
     } else {
-        Verdict { who: None, text: if live { "Gerade bremst nichts" } else { "Hier lief alles ruhig" }.into(), detail: format!("Am meisten {} {} mit {} %.", if live { "braucht" } else { "brauchte" }, label(r), dec(r.cpu)) }
+        Verdict { who: None, text: if live { t!("Gerade bremst nichts", "Nothing is slowing down your PC") } else { t!("Hier lief alles ruhig", "Everything was calm here") }.into(), detail: if live { tf!("Am meisten braucht {} mit {} %.", "{} uses the most, at {}%.", label(r), dec(r.cpu)) } else { tf!("Am meisten brauchte {} mit {} %.", "{} used the most, at {}%.", label(r), dec(r.cpu)) } }
     }
 }
 
 pub fn dec(v: f32) -> String {
-    format!("{v:.1}").replace('.', ",")
+    let t = format!("{v:.1}");
+    if crate::lang::english() { t } else { t.replace('.', ",") }
 }
 
 pub fn bytes(b: u64) -> String {
     let mb = b as f64 / 1_048_576.0;
-    if mb >= 1000.0 { format!("{:.1} GB", mb / 1024.0).replace('.', ",") } else { format!("{mb:.0} MB") }
+    if mb >= 1000.0 { format!("{} GB", dec((mb / 1024.0) as f32)) } else { format!("{mb:.0} MB") }
 }
 
 #[cfg(test)]

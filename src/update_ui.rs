@@ -65,7 +65,7 @@ impl Updates {
                 if update::restart() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
-                    return Some(format!("Version {v} ist installiert, bitte FerroTasks neu starten"));
+                    return Some(tf!("Version {v} ist installiert, bitte FerroTasks neu starten", "Version {v} is installed, please restart FerroTasks"));
                 }
             }
             return None;
@@ -80,52 +80,61 @@ impl Updates {
             ui.label(RichText::new(format!("FerroTasks {}", update::current_version())).size(16.0).color(Color32::WHITE));
             match &state {
                 State::Available(r) | State::Downloading(r) => {
-                    ui.label(RichText::new(format!("Version {} ist da", r.version)).color(ACCENT));
+                    ui.label(RichText::new(tf!("Version {} ist da", "Version {} is available", r.version)).color(ACCENT));
                     if !r.notes.is_empty() {
                         ui.add_space(6.0);
-                        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| crate::notes::show(ui, &r.notes));
+                        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| crate::notes::show(ui, crate::notes::for_language(&r.notes, crate::lang::english())));
                     }
                 }
-                State::Checking => drop(ui.label(RichText::new("Sucht nach Updates …").color(MUTED))),
-                State::UpToDate => drop(ui.label(RichText::new("Das ist die neueste Version.").color(MUTED))),
+                State::Checking => drop(ui.label(RichText::new(t!("Sucht nach Updates …", "Checking for updates …")).color(MUTED))),
+                State::UpToDate => drop(ui.label(RichText::new(t!("Das ist die neueste Version.", "You have the latest version.")).color(MUTED))),
                 State::Failed(e) => drop(ui.label(RichText::new(e).color(ACCENT))),
-                _ => drop(ui.label(RichText::new("Taskmanager mit Rückblick").color(MUTED))),
+                _ => drop(ui.label(RichText::new(t!("Taskmanager mit Rückblick", "The task manager that looks back")).color(MUTED))),
             }
             ui.add_space(8.0);
             if loading {
                 let (done, total) = (self.updater.done.load(Ordering::Relaxed), self.updater.total.load(Ordering::Relaxed).max(1));
-                ui.add(egui::ProgressBar::new(done as f32 / total as f32).fill(ACCENT.gamma_multiply(0.6)).text(format!("{} von {}", bytes(done), bytes(total))));
+                ui.add(egui::ProgressBar::new(done as f32 / total as f32).fill(ACCENT.gamma_multiply(0.6)).text(tf!("{} von {}", "{} of {}", bytes(done), bytes(total))));
                 return;
             }
             ui.spacing_mut().interact_size.y = 30.0;
-            if glass::item(ui, if self.auto { Icon::Check } else { Icon::Empty }, "Beim Start nach Updates suchen", self.auto, true).clicked() {
+            if glass::item(ui, if self.auto { Icon::Check } else { Icon::Empty }, t!("Beim Start nach Updates suchen", "Check for updates when FerroTasks starts"), self.auto, true).clicked() {
                 self.auto = !self.auto;
             }
-            if glass::item(ui, Icon::Folder, "Projektseite auf GitHub", false, true).clicked() {
+            if glass::item(ui, Icon::Folder, t!("Projektseite auf GitHub", "Project page on GitHub"), false, true).clicked() {
                 crate::sys::open_page(&format!("https://github.com/{}", update::REPO));
             }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (name, english) in [("Deutsch", false), ("English", true)] {
+                    let on = crate::lang::english() == english;
+                    if glass::item(ui, if on { Icon::Check } else { Icon::Empty }, name, on, true).clicked() {
+                        crate::lang::choose(english);
+                    }
+                }
+            });
             ui.add_space(6.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let State::Available(r) = &state {
-                    if ui.button(RichText::new("Installieren und neu starten").color(ACCENT)).on_hover_text(format!("Lädt {} von GitHub", bytes(r.asset_size))).clicked() {
+                    if ui.button(RichText::new(t!("Installieren und neu starten", "Install and restart")).color(ACCENT)).on_hover_text(tf!("Lädt {} von GitHub", "Downloads {} from GitHub", bytes(r.asset_size))).clicked() {
                         self.updater.install(ctx, r.clone());
                     }
-                    if ui.button("Überspringen").on_hover_text("Diese Version nicht mehr anbieten").clicked() {
+                    if ui.button(t!("Überspringen", "Skip")).on_hover_text(t!("Diese Version nicht mehr anbieten", "Don’t offer this version again")).clicked() {
                         self.skipped = r.version.clone();
                         self.open = false;
                     }
-                    if ui.button("Später").clicked() {
+                    if ui.button(t!("Später", "Later")).clicked() {
                         self.open = false;
                     }
                     return;
                 }
-                if ui.button("Schließen").clicked() {
+                if ui.button(t!("Schließen", "Close")).clicked() {
                     self.open = false;
                 }
-                if matches!(state, State::Failed(_)) && ui.button("Download-Seite öffnen").clicked() {
+                if matches!(state, State::Failed(_)) && ui.button(t!("Download-Seite öffnen", "Open download page")).clicked() {
                     crate::sys::open_page(&update::releases_page());
                 }
-                if ui.add_enabled(!self.updater.busy(), egui::Button::new(RichText::new("Nach Updates suchen").color(ACCENT))).clicked() {
+                if ui.add_enabled(!self.updater.busy(), egui::Button::new(RichText::new(t!("Nach Updates suchen", "Check for updates")).color(ACCENT))).clicked() {
                     self.updater.check(ctx);
                 }
             });

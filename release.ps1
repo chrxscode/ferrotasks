@@ -1,6 +1,7 @@
 ﻿# Veröffentlicht die Version aus Cargo.toml als GitHub-Release.
 # FerroTasks findet sie danach selbst als Update.
 #   powershell -ExecutionPolicy Bypass -File .\release.ps1 -NotesFile notizen.md
+# Notizen zweisprachig: oben Englisch, dann eine Zeile <!-- deutsch -->, darunter Deutsch.
 
 param([Parameter(Mandatory)][string]$NotesFile)
 

@@ -1,64 +1,64 @@
-<img src="assets/ferrotasks.png" width="96" alt="FerroTasks-Logo">
+<img src="assets/ferrotasks.png" width="96" alt="FerroTasks logo">
 
 # FerroTasks
 
-Taskmanager für Windows mit Rückblick, geschrieben in Rust (egui/wgpu).
-FerroTasks sagt in einem Satz, was den PC gerade bremst, und zeigt auch, was vor ein paar Minuten los war.
+[Deutsch](README.de.md)
 
-![Prozessor-Ansicht](assets/prozessor.png)
+A task manager for Windows that looks back, written in Rust (egui/wgpu).
+FerroTasks tells you in one sentence what is slowing down your PC, and shows what was going on a few minutes ago.
+
+![CPU view](assets/cpu.png)
 
 ## Download
 
-[FerroTasks.exe herunterladen](https://github.com/chrxscode/ferrotasks/releases/latest) und starten. Eine Installation ist nicht nötig.
+[Download FerroTasks.exe](https://github.com/chrxscode/ferrotasks/releases/latest) and run it. No installation needed.
 
-Voraussetzung ist Windows 10 oder 11 (x64). Entwickelt und getestet wird unter Windows 11.
-Den unscharfen Fensterhintergrund gibt es ab Windows 11 22H2.
+Requires Windows 10 or 11 (x64). Developed and tested on Windows 11.
+The blurred window background needs Windows 11 22H2 or later.
 
-Die EXE ist nicht signiert. Windows kann beim ersten Start deshalb nachfragen.
+The EXE is not signed, so Windows may ask for confirmation the first time you run it.
 
-## Funktionen
+## Features
 
-* **Rückblick:** Die letzten zehn Minuten als Kurve. Ein Klick darauf zeigt, welche Programme in dem Moment wie viel gebraucht haben.
-* **Programme statt Prozesse:** Zusammengehörige Prozesse stehen in einer Zeile und lassen sich aufklappen.
-* **Prozessor, Grafik, Speicher, Ein-/Ausgabe und Netzwerk** je Programm. Netzwerk je Programm braucht Adminrechte.
-* **Autostart:** Programme, Store-Apps und geplante Aufgaben an- und ausschalten.
-  Aufgaben von Windows selbst werden nicht gezeigt.
-* **Dienste:** ansehen, starten, beenden, neu starten und die Startart ändern.
-  Vorher steht da, welche anderen Dienste betroffen sind.
-* **Rechtsklick-Menü:** Beenden, Ordner öffnen, Pfad kopieren, Eigenschaften.
-* **Geschützt:** Wichtige Teile von Windows, Virenschutz und Anti-Cheat werden nur angezeigt und lassen sich nicht beenden.
+* **Look back:** The last ten minutes as a curve. Click it to see which programs used how much at that moment.
+* **Programs, not processes:** Processes that belong together share one row, which you can expand.
+* **CPU, GPU, memory, disk and I/O, and network** per program. Network per program needs administrator rights.
+* **Startup:** Turn programs, Store apps and scheduled tasks on and off. Windows' own tasks are not shown.
+* **Services:** View, start, stop and restart them, and change their startup type.
+  FerroTasks tells you beforehand which other services are affected.
+* **Right-click menu:** End task, open folder, copy path, properties.
+* **English and German:** FerroTasks follows the Windows language. Change it with the ⓘ at the top right.
+* **Protected:** Essential parts of Windows, antivirus and anti-cheat software can only be viewed, not ended.
 
-| Autostart | Dienste |
+| Startup | Services |
 |---|---|
-| ![Autostart](assets/autostart.png) | ![Dienste](assets/dienste.png) |
+| ![Startup](assets/startup.png) | ![Services](assets/services.png) |
 
-## Administratorrechte
+## Administrator rights
 
-FerroTasks startet ohne Adminrechte. Braucht eine Aktion sie doch, erscheint unten im Fenster
-„Als Administrator neu starten“. Nötig sind sie zum Schalten von Diensten, für Autostart-Einträge,
-die für alle Benutzer gelten, und für das Netzwerk je Programm.
+FerroTasks starts without administrator rights. If an action needs them, “Restart as administrator” appears at the
+bottom of the window. They are needed to control services, to change startup entries that apply to all users,
+and to show network use per program.
 
 ## Updates
 
-Beim Start fragt FerroTasks bei GitHub nach einer neuen Version. Gibt es eine, steht unten im Fenster ein Hinweis.
-Geladen wird sie erst nach einem Klick auf „Installieren und neu starten“. Vor dem Austausch prüft FerroTasks Größe und SHA-256-Prüfsumme.
-Abschalten lässt sich die Suche über das ⓘ oben rechts. Andere Verbindungen ins Internet baut FerroTasks nicht auf.
+When it starts, FerroTasks asks GitHub whether there is a new version. If there is, a note appears at the bottom of the window.
+It is only downloaded after you click “Install and restart”. FerroTasks checks its size and SHA-256 checksum before replacing itself.
+You can turn the check off with the ⓘ at the top right. FerroTasks makes no other connections to the internet.
 
-## Tasten
+## Keys
 
-| Taste | Aktion |
+| Key | Action |
 |---|---|
-| Strg+F | Suchen |
-| Entf | Ausgewähltes Programm beenden (mit Rückfrage) |
-| Esc | Suche leeren und zurück zu „jetzt“ |
+| Ctrl+F | Search |
+| Del | End the selected program (asks first) |
+| Esc | Clear the search and go back to “now” |
 
-## Bauen
+## Building
 
 ```powershell
 cargo build --release    # target\release\FerroTasks.exe
 cargo test
 ```
 
-Neue Version: Version in `Cargo.toml` erhöhen, committen, dann `.\release.ps1 -NotesFile notizen.md`.
-
-Schwesterprojekt: [FerroFiles](https://github.com/chrxscode/ferrofiles), ein Dateimanager im gleichen Design.
+Sister project: [FerroFiles](https://github.com/chrxscode/ferrofiles), a file manager with the same design.

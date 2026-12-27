@@ -57,9 +57,9 @@ impl TasksApp {
         ui.add_space(8.0);
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
             let (t, sub) = if d.loaded {
-                (format!("{running} Dienste laufen im Hintergrund"), format!("Davon {own} von installierten Programmen und Treibern, der Rest gehört zu Windows."))
+                (tf!("{running} Dienste laufen im Hintergrund", "{running} services are running in the background"), tf!("Davon {own} von installierten Programmen und Treibern, der Rest gehört zu Windows.", "{own} of them come from installed programs and drivers, the rest belong to Windows."))
             } else {
-                ("Dienste werden gelesen …".into(), " ".into())
+                (t!("Dienste werden gelesen …", "Reading services …").into(), " ".into())
             };
             ui.label(RichText::new(t).size(19.0).color(Color32::WHITE));
             ui.label(RichText::new(sub).color(MUTED));
@@ -93,12 +93,12 @@ impl TasksApp {
                     }
                 };
                 if x.state == State::Stopped {
-                    entry(Icon::Play, "Starten", Action::Start, start);
+                    entry(Icon::Play, t!("Starten", "Start"), Action::Start, start);
                 } else {
-                    entry(Icon::Reload, "Neu starten", Action::Restart, stop);
-                    entry(Icon::Stop, "Beenden", Action::Stop, stop);
+                    entry(Icon::Reload, t!("Neu starten", "Restart"), Action::Restart, stop);
+                    entry(Icon::Stop, t!("Beenden", "Stop"), Action::Stop, stop);
                 }
-                if glass::menu_item(ui, Icon::Power, "Startart ändern", change) {
+                if glass::menu_item(ui, Icon::Power, t!("Startart ändern", "Change startup type"), change) {
                     v.choose = self.menu;
                 }
                 self.file_items(ui, x.path.as_deref(), ferro);
@@ -108,8 +108,8 @@ impl TasksApp {
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.horizontal(|ui| {
-                self.search(ui, "Dienst suchen");
-                if glass::item(ui, Icon::Windows, "Auch von Windows", v.all, true).clicked() {
+                self.search(ui, t!("Dienst suchen", "Search services"));
+                if glass::item(ui, Icon::Windows, t!("Auch von Windows", "Include Windows services"), v.all, true).clicked() {
                     v.all = !v.all;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -122,12 +122,12 @@ impl TasksApp {
                         }
                     };
                     if open.is_some_and(|x| x.state == State::Stopped) {
-                        button(Icon::Play, "Starten", Action::Start, start);
+                        button(Icon::Play, t!("Starten", "Start"), Action::Start, start);
                     } else {
-                        button(Icon::Stop, "Beenden", Action::Stop, stop);
-                        button(Icon::Reload, "Neu starten", Action::Restart, stop);
+                        button(Icon::Stop, t!("Beenden", "Stop"), Action::Stop, stop);
+                        button(Icon::Reload, t!("Neu starten", "Restart"), Action::Restart, stop);
                     }
-                    let r = glass::item(ui, Icon::Power, "Startart", false, change);
+                    let r = glass::item(ui, Icon::Power, t!("Startart", "Startup type"), false, change);
                     if let Some((x, l)) = sel.as_ref().and_then(|x| Some((x, x.lock?))) {
                         r.on_hover_text(format!("{} {}", x.label, l.text()));
                     } else if r.clicked() {
@@ -138,10 +138,10 @@ impl TasksApp {
         });
         if let Some((service, action)) = wish {
             if matches!(action, Action::Set(_)) && service.per_login {
-                self.say(services::PER_LOGIN, false);
+                self.say(services::per_login(), false);
             } else if action != Action::Start && !self.admin && !(cfg!(debug_assertions) && std::env::var_os("FERROTASKS_UEBUNG").is_some()) {
                 // (Im Übungsmodus lässt sich die Rückfrage auch ohne Adminrechte ansehen.)
-                self.say("Dienste schalten braucht Administratorrechte", true);
+                self.say(t!("Dienste schalten braucht Administratorrechte", "Controlling services needs administrator rights"), true);
             } else if action == Action::Start || matches!(action, Action::Set(t) if t != Start::Disabled) {
                 drop(d);
                 v.services.run(&service, action);
@@ -151,19 +151,19 @@ impl TasksApp {
                 let deps = services::dependents(&service.name, off).unwrap_or_default();
                 let also = deps.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(", ");
                 let detail = match (deps.is_empty(), action) {
-                    (false, _) if off => format!("Diese Dienste brauchen ihn und starten dann auch nicht mehr: {also}"),
-                    _ if off => "Er startet dann gar nicht mehr, auch nicht bei Bedarf. Läuft er gerade, bleibt er bis zum Beenden an.".into(),
-                    (false, Action::Stop) => format!("Davon abhängige Dienste werden mit beendet: {also}"),
-                    (false, _) => format!("Davon abhängige Dienste starten mit neu: {also}"),
-                    (_, Action::Stop) => "Programme, die ihn brauchen, funktionieren dann eventuell nicht mehr.".into(),
-                    _ => "Er ist dabei kurz nicht verfügbar.".into(),
+                    (false, _) if off => tf!("Diese Dienste brauchen ihn und starten dann auch nicht mehr: {also}", "These services need it and will no longer start either: {also}"),
+                    _ if off => t!("Er startet dann gar nicht mehr, auch nicht bei Bedarf. Läuft er gerade, bleibt er bis zum Beenden an.", "It will no longer start at all, not even on demand. If it is running now, it keeps running until it is stopped.").into(),
+                    (false, Action::Stop) => tf!("Davon abhängige Dienste werden mit beendet: {also}", "Services that depend on it will be stopped too: {also}"),
+                    (false, _) => tf!("Davon abhängige Dienste starten mit neu: {also}", "Services that depend on it will restart too: {also}"),
+                    (_, Action::Stop) => t!("Programme, die ihn brauchen, funktionieren dann eventuell nicht mehr.", "Programs that need it may stop working.").into(),
+                    _ => t!("Er ist dabei kurz nicht verfügbar.", "It will be unavailable for a moment.").into(),
                 };
                 let (verb, yes) = match action {
-                    _ if off => ("deaktivieren", "Deaktivieren"),
-                    Action::Stop => ("beenden", "Beenden"),
-                    _ => ("neu starten", "Neu starten"),
+                    _ if off => (t!("deaktivieren", "Disable"), t!("Deaktivieren", "Disable")),
+                    Action::Stop => (t!("beenden", "Stop"), t!("Beenden", "Stop")),
+                    _ => (t!("neu starten", "Restart"), t!("Neu starten", "Restart")),
                 };
-                v.ask = Some(Ask { title: format!("Dienst „{}“ {verb}?", service.label), yes, service, action, detail });
+                v.ask = Some(Ask { title: tf!("Dienst „{0}“ {1}?", "{1} the service “{0}”?", service.label, verb), yes, service, action, detail });
             }
         }
         ui.add_space(2.0);
@@ -182,12 +182,12 @@ impl TasksApp {
             let right = head.right() - 14.0;
             let put = |x: f32, a: Align2, t: &str| ui.painter().text(pos2(x, head.center().y), a, t, FontId::proportional(12.0), MUTED);
             put(head.left() + 10.0, Align2::LEFT_CENTER, "Name");
-            put(right - COLS.iter().sum::<f32>(), Align2::LEFT_CENTER, "Zustand");
-            put(right - COLS[1] - COLS[2], Align2::LEFT_CENTER, "Startet");
-            put(right, Align2::RIGHT_CENTER, "Speicher");
+            put(right - COLS.iter().sum::<f32>(), Align2::LEFT_CENTER, t!("Zustand", "Status"));
+            put(right - COLS[1] - COLS[2], Align2::LEFT_CENTER, t!("Startet", "Starts"));
+            put(right, Align2::RIGHT_CENTER, t!("Speicher", "Memory"));
             if list.is_empty() {
                 ui.add_space(10.0);
-                ui.label(RichText::new(if d.loaded { "  Kein Dienst mit diesem Namen" } else { "  Einen Moment …" }).color(MUTED));
+                ui.label(RichText::new(if d.loaded { t!("  Kein Dienst mit diesem Namen", "  No service with this name") } else { t!("  Einen Moment …", "  One moment …") }).color(MUTED));
                 return;
             }
             egui::ScrollArea::vertical().id_salt("dienste").auto_shrink(false).show_rows(ui, ROW, list.len(), |ui, range| {
@@ -249,18 +249,18 @@ fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy:
         glass::paint_icon(&p, Rect::from_center_size(pos2(end + 15.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
     }
     let (t, c) = match x.state {
-        _ if busy => ("Moment …", ACCENT),
-        State::Running => ("Läuft", TEXT),
-        State::Busy => ("Wechselt", ACCENT),
-        State::Stopped => ("Aus", white(95)),
+        _ if busy => (t!("Moment …", "Working …"), ACCENT),
+        State::Running => (t!("Läuft", "Running"), TEXT),
+        State::Busy => (t!("Wechselt", "Changing"), ACCENT),
+        State::Stopped => (t!("Aus", "Off"), white(95)),
     };
     p.text(pos2(state_x, mid), Align2::LEFT_CENTER, t, font.clone(), c);
     p.text(pos2(right - COLS[1] - COLS[2], mid), Align2::LEFT_CENTER, x.start.text(), font.clone(), MUTED);
     // Teilen sich mehrere Dienste einen Prozess, lässt sich der Speicher nicht zuordnen.
     let mem = s.procs.iter().find(|p| p.pid == x.pid && x.pid != 0).map(|p| p.mem);
-    let (t, c) = if x.shared { ("geteilt".into(), white(95)) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
+    let (t, c) = if x.shared { (t!("geteilt", "shared").into(), white(95)) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
     p.text(pos2(right, mid), Align2::RIGHT_CENTER, t, font, c);
-    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{}, {}", x.label, if on { "läuft" } else { "aus" })));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{}, {}", x.label, if on { t!("läuft", "running") } else { t!("aus", "off") })));
     if ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| m.x < end + 25.0) {
         return r.on_hover_ui_at_pointer(|ui| {
             ui.set_max_width(420.0);

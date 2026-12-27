@@ -43,7 +43,7 @@ impl TasksApp {
             let ferro = self.ferrofiles(s);
             let mut menu = self.menu;
             crate::app::popup(ui.ctx(), &mut menu, |ui| {
-                if glass::menu_item(ui, Icon::Power, if e.enabled { "Autostart ausschalten" } else { "Autostart einschalten" }, e.lock.is_none()) {
+                if glass::menu_item(ui, Icon::Power, if e.enabled { t!("Autostart ausschalten", "Don’t start with Windows") } else { t!("Autostart einschalten", "Start with Windows") }, e.lock.is_none()) {
                     self.switch(&e);
                 }
                 self.file_items(ui, e.path.as_deref().filter(|_| !e.missing), ferro);
@@ -56,21 +56,21 @@ impl TasksApp {
         let off = st.entries.len() - on - tasks;
         ui.add_space(8.0);
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
-            let t = if on == 0 { "Kein Programm startet mit Windows".into() } else { count(on, "Programm startet mit Windows", "Programme starten mit Windows") };
+            let t = if on == 0 { t!("Kein Programm startet mit Windows", "No programs start with Windows").into() } else { count(on, t!("Programm startet mit Windows", "program starts with Windows"), t!("Programme starten mit Windows", "programs start with Windows")) };
             ui.label(RichText::new(t).size(19.0).color(Color32::WHITE));
-            let extra = if tasks == 0 { String::new() } else { format!("Dazu {}", count(tasks, "geplante Aufgabe. ", "geplante Aufgaben. ")) };
-            let t = if off == 0 { String::new() } else { count(off, "ist ausgeschaltet. ", "sind ausgeschaltet. ") };
-            ui.label(RichText::new(extra + &t + "Änderungen gelten ab der nächsten Anmeldung.").color(MUTED));
+            let extra = if tasks == 0 { String::new() } else { tf!("Dazu {}", "Plus {}", count(tasks, t!("geplante Aufgabe. ", "scheduled task. "), t!("geplante Aufgaben. ", "scheduled tasks. "))) };
+            let t = if off == 0 { String::new() } else { count(off, t!("ist ausgeschaltet. ", "is turned off. "), t!("sind ausgeschaltet. ", "are turned off. ")) };
+            ui.label(RichText::new(extra + &t + t!("Änderungen gelten ab der nächsten Anmeldung.", "Changes apply the next time you sign in.")).color(MUTED));
         });
         ui.add_space(10.0);
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.horizontal(|ui| {
-                self.search(ui, "Programm suchen");
+                self.search(ui, t!("Programm suchen", "Search programs"));
                 let path = self.startup.as_ref().and_then(|s| s.selected.as_ref()).filter(|e| !e.missing).and_then(|e| e.path.clone());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ferro = self.ferrofiles(s);
-                    let text = if ferro.is_some() { "In FerroFiles zeigen" } else { "Ordner öffnen" };
+                    let text = if ferro.is_some() { t!("In FerroFiles zeigen", "Show in FerroFiles") } else { t!("Ordner öffnen", "Open folder") };
                     if glass::item(ui, Icon::Folder, text, false, path.is_some()).clicked() {
                         self.show_folder(&path.unwrap(), ferro);
                     }
@@ -92,13 +92,13 @@ impl TasksApp {
             let right = head.right() - 14.0;
             let put = |x: f32, a: Align2, t: &str| ui.painter().text(pos2(x, head.center().y), a, t, FontId::proportional(12.0), MUTED);
             put(head.left() + 10.0, Align2::LEFT_CENTER, "Name");
-            put(right - COLS[2] - COLS[1] - COLS[0] + 14.0, Align2::LEFT_CENTER, "Gilt für");
-            put(right - COLS.iter().sum::<f32>() + 14.0 - KIND, Align2::LEFT_CENTER, "Art");
-            put(right - COLS[2], Align2::RIGHT_CENTER, "Speicher jetzt");
-            put(right, Align2::RIGHT_CENTER, "Startet");
+            put(right - COLS[2] - COLS[1] - COLS[0] + 14.0, Align2::LEFT_CENTER, t!("Gilt für", "Applies to"));
+            put(right - COLS.iter().sum::<f32>() + 14.0 - KIND, Align2::LEFT_CENTER, t!("Art", "Type"));
+            put(right - COLS[2], Align2::RIGHT_CENTER, t!("Speicher jetzt", "Memory now"));
+            put(right, Align2::RIGHT_CENTER, t!("Startet", "Starts"));
             if list.is_empty() {
                 ui.add_space(10.0);
-                ui.label(RichText::new(if q.is_empty() { "  Hier ist nichts eingetragen" } else { "  Kein Eintrag mit diesem Namen" }).color(MUTED));
+                ui.label(RichText::new(if q.is_empty() { t!("  Hier ist nichts eingetragen", "  Nothing is listed here") } else { t!("  Kein Eintrag mit diesem Namen", "  No entry with this name") }).color(MUTED));
                 return;
             }
             egui::ScrollArea::vertical().id_salt("autostart").auto_shrink(false).show_rows(ui, ROW, list.len(), |ui, range| {
@@ -140,10 +140,10 @@ impl TasksApp {
             glass::paint_icon(&p, Rect::from_center_size(pos2(end + 15.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
         }
         p.text(pos2(scope - KIND, mid), Align2::LEFT_CENTER, e.kind(), font.clone(), MUTED);
-        p.text(pos2(scope, mid), Align2::LEFT_CENTER, if e.everyone { "Alle Benutzer" } else { "Nur dich" }, font.clone(), MUTED);
+        p.text(pos2(scope, mid), Align2::LEFT_CENTER, if e.everyone { t!("Alle Benutzer", "All users") } else { t!("Nur dich", "Only you") }, font.clone(), MUTED);
         // Belegt das Programm gerade Speicher? Nur vergleichbar über die Programmdatei.
         let mem = s.history.back().and_then(|h| h.rows.iter().find(|r| s.apps[r.app as usize].path.as_ref().zip(e.path.as_ref()).is_some_and(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b)))).map(|r| r.mem);
-        let (t, c) = if e.missing { ("Datei fehlt".into(), ACCENT) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
+        let (t, c) = if e.missing { (t!("Datei fehlt", "File missing").into(), ACCENT) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
         p.text(pos2(right - COLS[2], mid), Align2::RIGHT_CENTER, t, font, c);
 
         let sw = Rect::from_center_size(pos2(right - 17.0, mid), vec2(34.0, 18.0));
@@ -156,7 +156,7 @@ impl TasksApp {
             p.rect_stroke(sw.expand(2.5), 11.0, egui::Stroke::new(1.0, white(200)), egui::StrokeKind::Middle);
         }
         p.circle_filled(pos2(egui::lerp(sw.left() + 9.0..=sw.right() - 9.0, k), mid), 6.5, Color32::WHITE.gamma_multiply(dim));
-        t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, e.lock.is_none(), e.enabled, format!("{} startet mit Windows", e.label)));
+        t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, e.lock.is_none(), e.enabled, tf!("{} startet mit Windows", "{} starts with Windows", e.label)));
         if let Some(l) = e.lock {
             t = t.on_hover_text(format!("{} {}", e.label, l.text()));
         }
@@ -176,7 +176,7 @@ impl TasksApp {
                 ui.set_max_width(460.0);
                 ui.label(&e.command);
                 if e.also {
-                    ui.label(RichText::new("Läuft auch zu anderen Zeiten. Ausschalten stoppt sie ganz.").color(ACCENT));
+                    ui.label(RichText::new(t!("Läuft auch zu anderen Zeiten. Ausschalten stoppt sie ganz.", "Also runs at other times. Turning it off stops it completely.")).color(ACCENT));
                 }
             });
         }
@@ -188,12 +188,12 @@ impl TasksApp {
         // Immer neu lesen, damit der Schalter zeigt, was wirklich gilt.
         st.entries = st.place.read();
         match r {
-            Ok(()) if e.also => self.say(format!("{} läuft {}", e.label, if e.enabled { "nicht mehr, auch nicht zu anderen Zeiten" } else { "wieder" }), false),
-            Ok(()) => self.say(format!("{} startet {} mit Windows", e.label, if e.enabled { "nicht mehr" } else { "wieder" }), false),
-            Err(SetError::Policy) => self.say(format!("{}: Das legt deine Organisation fest", e.label), false),
-            Err(SetError::Denied) if e.is_task() => self.say("Diese Aufgabe umzuschalten braucht Administratorrechte", !self.admin),
-            Err(SetError::Denied) => self.say("Das gilt für alle Benutzer und braucht Administratorrechte", !self.admin),
-            Err(SetError::Failed) => self.say(format!("{} ließ sich nicht umschalten", e.label), false),
+            Ok(()) if e.also => self.say(if e.enabled { tf!("{} läuft nicht mehr, auch nicht zu anderen Zeiten", "{} no longer runs, not at other times either", e.label) } else { tf!("{} läuft wieder", "{} runs again", e.label) }, false),
+            Ok(()) => self.say(if e.enabled { tf!("{} startet nicht mehr mit Windows", "{} no longer starts with Windows", e.label) } else { tf!("{} startet wieder mit Windows", "{} starts with Windows again", e.label) }, false),
+            Err(SetError::Policy) => self.say(tf!("{}: Das legt deine Organisation fest", "{}: Your organization controls this setting", e.label), false),
+            Err(SetError::Denied) if e.is_task() => self.say(t!("Diese Aufgabe umzuschalten braucht Administratorrechte", "Switching this task needs administrator rights"), !self.admin),
+            Err(SetError::Denied) => self.say(t!("Das gilt für alle Benutzer und braucht Administratorrechte", "This applies to all users and needs administrator rights"), !self.admin),
+            Err(SetError::Failed) => self.say(tf!("{} ließ sich nicht umschalten", "{} could not be switched", e.label), false),
         }
     }
 }

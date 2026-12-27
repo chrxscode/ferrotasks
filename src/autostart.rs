@@ -57,9 +57,9 @@ impl Entry {
 
     pub fn kind(&self) -> &'static str {
         match self.source {
-            Source::Store => "Store-App",
-            Source::Task => "Aufgabe",
-            _ => "Programm",
+            Source::Store => t!("Store-App", "Store app"),
+            Source::Task => t!("Aufgabe", "Task"),
+            _ => t!("Programm", "Program"),
         }
     }
 

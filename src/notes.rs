@@ -119,6 +119,15 @@ fn parse_inline(src: &str) -> Vec<(String, Style)> {
     out
 }
 
+/// Notizen in beiden Sprachen trennt eine Zeile `<!-- deutsch -->`:
+/// oben steht Englisch, darunter Deutsch. Ohne sie gelten alle für beide.
+pub fn for_language(src: &str, english: bool) -> &str {
+    match src.split_once("<!-- deutsch -->") {
+        Some((en, de)) => if english { en } else { de }.trim().trim_end_matches("---").trim_end(),
+        None => src,
+    }
+}
+
 fn job(ui: &egui::Ui, text: &str, heading: bool) -> LayoutJob {
     let v = ui.visuals();
     let mut body = TextStyle::Body.resolve(ui.style());
@@ -202,6 +211,13 @@ mod tests {
         for s in ["2 ** 3", "ein ` allein", "[offen", "****", "``", "größe_ä 💡"] {
             assert_eq!(plain(s), s);
         }
+    }
+
+    #[test]
+    fn two_languages() {
+        let n = "- New\r\n\r\n---\r\n<!-- deutsch -->\r\n- Neu\r\n";
+        assert_eq!((for_language(n, true), for_language(n, false)), ("- New", "- Neu"));
+        assert_eq!(for_language("- Neu", true), "- Neu");
     }
 
     #[test]

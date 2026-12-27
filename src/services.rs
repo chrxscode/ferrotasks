@@ -41,10 +41,10 @@ pub enum Start {
 impl Start {
     pub fn text(self) -> &'static str {
         match self {
-            Start::Auto => "Automatisch",
-            Start::Delayed => "Verzögert",
-            Start::Manual => "Bei Bedarf",
-            Start::Disabled => "Deaktiviert",
+            Start::Auto => t!("Automatisch", "Automatic"),
+            Start::Delayed => t!("Verzögert", "Delayed"),
+            Start::Manual => t!("Bei Bedarf", "On demand"),
+            Start::Disabled => t!("Deaktiviert", "Disabled"),
             Start::Unknown => "–",
         }
     }
@@ -79,7 +79,9 @@ pub struct Service {
     pub per_login: bool,
 }
 
-pub const PER_LOGIN: &str = "Windows legt diesen Dienst bei jeder Anmeldung neu an";
+pub fn per_login() -> &'static str {
+    t!("Windows legt diesen Dienst bei jeder Anmeldung neu an", "Windows creates this service anew at every sign-in")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -135,20 +137,20 @@ fn work(out: &Mutex<Shared>, recv: &Receiver<(Service, Action)>, changed: impl F
                 // Die Startart kann sich geändert haben.
                 configs.remove(&s.name);
                 let done = match a {
-                    Action::Start => "läuft jetzt",
-                    Action::Stop => "ist beendet",
-                    Action::Restart => "wurde neu gestartet",
-                    Action::Set(Start::Auto) => "startet jetzt automatisch",
-                    Action::Set(Start::Delayed) => "startet jetzt verzögert",
-                    Action::Set(Start::Disabled) => "ist jetzt deaktiviert",
-                    Action::Set(_) => "startet jetzt nur bei Bedarf",
+                    Action::Start => t!("läuft jetzt", "is running now"),
+                    Action::Stop => t!("ist beendet", "has stopped"),
+                    Action::Restart => t!("wurde neu gestartet", "was restarted"),
+                    Action::Set(Start::Auto) => t!("startet jetzt automatisch", "now starts automatically"),
+                    Action::Set(Start::Delayed) => t!("startet jetzt verzögert", "now starts with a delay"),
+                    Action::Set(Start::Disabled) => t!("ist jetzt deaktiviert", "is now disabled"),
+                    Action::Set(_) => t!("startet jetzt nur bei Bedarf", "now starts only on demand"),
                 };
                 let mut o = out.lock().unwrap();
                 o.busy = None;
                 o.result = Some(match r {
                     Ok(()) => (format!("{} {done}", s.label), false),
-                    Err(Fail::Denied) if crate::elevate::is_admin() => (format!("{}: Windows erlaubt das nicht", s.label), false),
-                    Err(Fail::Denied) => ("Dienste schalten braucht Administratorrechte".into(), true),
+                    Err(Fail::Denied) if crate::elevate::is_admin() => (tf!("{}: Windows erlaubt das nicht", "{}: Windows does not allow this", s.label), false),
+                    Err(Fail::Denied) => (t!("Dienste schalten braucht Administratorrechte", "Controlling services needs administrator rights").into(), true),
                     Err(Fail::Other(t)) => (format!("{}: {t}", s.label), false),
                 });
             }
@@ -170,7 +172,7 @@ impl From<Error> for Fail {
         if c == ERROR_ACCESS_DENIED.to_hresult() {
             Fail::Denied
         } else if c == ERROR_SERVICE_DISABLED.to_hresult() {
-            Fail::Other("Der Dienst ist deaktiviert".into())
+            Fail::Other(t!("Der Dienst ist deaktiviert", "The service is disabled").into())
         } else {
             Fail::Other(e.message().trim().to_string())
         }
@@ -339,7 +341,7 @@ fn act(s: &Service, a: Action) -> Result<(), Fail> {
     }
     let deps = if a == Action::Start { Vec::new() } else { dependents(&s.name, false)? };
     if let Some(d) = deps.iter().find(|d| lock_of(&d.0).is_some()) {
-        return Err(Fail::Other(format!("Davon hängt {} ab, das nicht beendet werden darf", d.1)));
+        return Err(Fail::Other(tf!("Davon hängt {} ab, das nicht beendet werden darf", "{} depends on it and must not be stopped", d.1)));
     }
     if a != Action::Start {
         // Rechte prüfen, bevor abhängige Dienste angehalten werden.
@@ -360,11 +362,11 @@ fn act(s: &Service, a: Action) -> Result<(), Fail> {
 
 fn set_start(m: &Handle, s: &Service, to: Start) -> Result<(), Fail> {
     if s.per_login {
-        return Err(Fail::Other(PER_LOGIN.into()));
+        return Err(Fail::Other(per_login().into()));
     }
     if to == Start::Disabled {
         if let Some(d) = dependents(&s.name, true)?.iter().find(|d| lock_of(&d.0).is_some()) {
-            return Err(Fail::Other(format!("{} braucht ihn, deshalb bleibt er eingeschaltet", d.1)));
+            return Err(Fail::Other(tf!("{} braucht ihn, deshalb bleibt er eingeschaltet", "{} needs it, so it stays enabled", d.1)));
         }
     }
     let kind = |t| match t {
@@ -374,7 +376,7 @@ fn set_start(m: &Handle, s: &Service, to: Start) -> Result<(), Fail> {
         Start::Unknown => None,
     };
     // Unbekannt heißt: beim Hochfahren geladen oder nicht lesbar. Beides bleibt, wie es ist.
-    let (Some(new), Some(old)) = (kind(to), kind(s.start)) else { return Err(Fail::Other("Die Startart lässt sich nicht ändern".into())) };
+    let (Some(new), Some(old)) = (kind(to), kind(s.start)) else { return Err(Fail::Other(t!("Die Startart lässt sich nicht ändern", "The startup type can’t be changed").into())) };
     let h = open(m, &s.name, SERVICE_CHANGE_CONFIG)?;
     let set = |t| unsafe {
         let same = PCWSTR::null();
@@ -423,10 +425,10 @@ fn wait(h: &Handle, stopped: bool) -> Result<(), Fail> {
         }
         if !stopped && now == SERVICE_STOPPED {
             // Manche Dienste erledigen etwas und beenden sich dann selbst.
-            return Err(Fail::Other("Der Dienst hat sich gleich wieder beendet".into()));
+            return Err(Fail::Other(t!("Der Dienst hat sich gleich wieder beendet", "The service stopped again right away").into()));
         }
         if Instant::now() > end {
-            return Err(Fail::Other("Der Dienst reagiert seit 30 Sekunden nicht".into()));
+            return Err(Fail::Other(t!("Der Dienst reagiert seit 30 Sekunden nicht", "The service has not responded for 30 seconds").into()));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -484,7 +486,7 @@ mod tests {
             assert!(matches!(act(s, Action::Set(Start::Disabled)), Err(Fail::Other(_))));
         }
         if let Some(s) = l.iter().find(|s| s.per_login && s.lock.is_none()) {
-            assert_eq!(act(s, Action::Set(Start::Manual)), Err(Fail::Other(PER_LOGIN.into())));
+            assert_eq!(act(s, Action::Set(Start::Manual)), Err(Fail::Other(per_login().into())));
         }
     }
 
