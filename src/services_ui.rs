@@ -5,7 +5,7 @@ use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Rect, RichText,
 use crate::app::{MUTED, ROW, TasksApp};
 use crate::glass::{self, ACCENT, Icon, white};
 use crate::monitor::{self, bytes};
-use crate::services::{self, Action, Service, Services, State};
+use crate::services::{self, Action, Service, Services, Start, State};
 
 const TEXT: Color32 = Color32::from_rgb(0xF1, 0xF1, 0xF3);
 /// Breite der Spalten Zustand, Startet, Speicher
@@ -17,18 +17,26 @@ pub struct View {
     all: bool,
     selected: Option<String>,
     ask: Option<Ask>,
+    /// Offene Auswahl der Startart
+    choose: Option<egui::Pos2>,
 }
 
 struct Ask {
     service: Service,
     action: Action,
+    title: String,
+    yes: &'static str,
     detail: String,
 }
 
 impl View {
     pub fn open(ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
-        View { services: Services::open(move || ctx.request_repaint()), all: false, selected: None, ask: None }
+        View { services: Services::open(move || ctx.request_repaint()), all: false, selected: None, ask: None, choose: None }
+    }
+
+    pub fn choosing(&self) -> bool {
+        self.choose.is_some()
     }
 
     pub fn asking(&self) -> bool {
@@ -63,7 +71,18 @@ impl TasksApp {
         let mut wish = None;
         let open = sel.as_ref().filter(|x| x.lock.is_none() && free);
         let stop = open.is_some_and(|x| x.state == State::Running && x.stoppable);
-        let start = open.is_some_and(|x| x.state == State::Stopped && x.start != services::Start::Disabled);
+        let start = open.is_some_and(|x| x.state == State::Stopped && x.start != Start::Disabled);
+        if let Some(x) = &sel {
+            crate::app::popup(ui.ctx(), &mut v.choose, |ui| {
+                for t in [Start::Auto, Start::Delayed, Start::Manual, Start::Disabled] {
+                    let now = x.start == t;
+                    if glass::menu_item(ui, if now { Icon::Check } else { Icon::Empty }, t.text(), true) && !now {
+                        wish = Some((x.clone(), Action::Set(t)));
+                    }
+                }
+            });
+        }
+        let change = open.is_some_and(|x| x.start != Start::Unknown);
         if let Some(x) = sel.as_ref().filter(|_| self.menu.is_some()) {
             let ferro = self.ferrofiles(s);
             let mut menu = self.menu;
@@ -78,6 +97,9 @@ impl TasksApp {
                 } else {
                     entry(Icon::Reload, "Neu starten", Action::Restart, stop);
                     entry(Icon::Stop, "Beenden", Action::Stop, stop);
+                }
+                if glass::menu_item(ui, Icon::Power, "Startart ändern", change) {
+                    v.choose = self.menu;
                 }
                 self.file_items(ui, x.path.as_deref(), ferro);
             });
@@ -105,27 +127,43 @@ impl TasksApp {
                         button(Icon::Stop, "Beenden", Action::Stop, stop);
                         button(Icon::Reload, "Neu starten", Action::Restart, stop);
                     }
+                    let r = glass::item(ui, Icon::Power, "Startart", false, change);
+                    if let Some((x, l)) = sel.as_ref().and_then(|x| Some((x, x.lock?))) {
+                        r.on_hover_text(format!("{} {}", x.label, l.text()));
+                    } else if r.clicked() {
+                        v.choose = Some(r.rect.left_bottom());
+                    }
                 });
             });
         });
         if let Some((service, action)) = wish {
-            if action == Action::Start {
+            if matches!(action, Action::Set(_)) && service.per_login {
+                self.say(services::PER_LOGIN, false);
+            } else if action != Action::Start && !self.admin && !(cfg!(debug_assertions) && std::env::var_os("FERROTASKS_UEBUNG").is_some()) {
+                // (Im Übungsmodus lässt sich die Rückfrage auch ohne Adminrechte ansehen.)
+                self.say("Dienste schalten braucht Administratorrechte", true);
+            } else if action == Action::Start || matches!(action, Action::Set(t) if t != Start::Disabled) {
                 drop(d);
                 v.services.run(&service, action);
                 d = shared.lock().unwrap();
-            } else if !self.admin && !(cfg!(debug_assertions) && std::env::var_os("FERROTASKS_UEBUNG").is_some()) {
-                // (Im Übungsmodus lässt sich die Rückfrage auch ohne Adminrechte ansehen.)
-                self.say("Dienste schalten braucht Administratorrechte", true);
             } else {
-                let deps = services::dependents(&service.name);
+                let off = action == Action::Set(Start::Disabled);
+                let deps = services::dependents(&service.name, off).unwrap_or_default();
                 let also = deps.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(", ");
                 let detail = match (deps.is_empty(), action) {
+                    (false, _) if off => format!("Diese Dienste brauchen ihn und starten dann auch nicht mehr: {also}"),
+                    _ if off => "Er startet dann gar nicht mehr, auch nicht bei Bedarf. Läuft er gerade, bleibt er bis zum Beenden an.".into(),
                     (false, Action::Stop) => format!("Davon abhängige Dienste werden mit beendet: {also}"),
                     (false, _) => format!("Davon abhängige Dienste starten mit neu: {also}"),
                     (_, Action::Stop) => "Programme, die ihn brauchen, funktionieren dann eventuell nicht mehr.".into(),
                     _ => "Er ist dabei kurz nicht verfügbar.".into(),
                 };
-                v.ask = Some(Ask { service, action, detail });
+                let (verb, yes) = match action {
+                    _ if off => ("deaktivieren", "Deaktivieren"),
+                    Action::Stop => ("beenden", "Beenden"),
+                    _ => ("neu starten", "Neu starten"),
+                };
+                v.ask = Some(Ask { title: format!("Dienst „{}“ {verb}?", service.label), yes, service, action, detail });
             }
         }
         ui.add_space(2.0);
@@ -169,11 +207,10 @@ impl TasksApp {
         self.services = Some(v);
     }
 
-    /// Rückfrage vor dem Beenden oder Neustarten
+    /// Rückfrage vor dem Beenden, Neustarten oder Deaktivieren
     pub(crate) fn services_ask(&mut self, ctx: &egui::Context) {
         let Some(a) = self.services.as_ref().and_then(|v| v.ask.as_ref()) else { return };
-        let (verb, yes) = if a.action == Action::Stop { ("beenden", "Beenden") } else { ("neu starten", "Neu starten") };
-        let Some(go) = crate::app::ask(ctx, &format!("Dienst „{}“ {verb}?", a.service.label), &a.detail, yes) else { return };
+        let Some(go) = crate::app::ask(ctx, &a.title, &a.detail, a.yes) else { return };
         if let Some(v) = &mut self.services {
             if let Some(a) = v.ask.take().filter(|_| go) {
                 v.services.run(&a.service, a.action);

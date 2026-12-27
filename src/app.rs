@@ -731,7 +731,7 @@ impl eframe::App for TasksApp {
         let shared = self.shared.clone();
         // Die Messung schreibt nur alle zwei Sekunden, Warten ist hier unkritisch.
         let s = shared.lock().unwrap();
-        let had_menu = self.menu.is_some();
+        let had_menu = self.menu.is_some() || self.services.as_ref().is_some_and(|v| v.choosing());
         self.background(ui);
         self.titlebar(ui);
         self.footer(ui, &s);

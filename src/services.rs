@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DISABLED, ERROR_SERVICE_NOT_ACTIVE};
 use windows::Win32::System::Services::{
-    CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, ENUM_SERVICE_STATUSW, EnumDependentServicesW, EnumServicesStatusExW, OpenSCManagerW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, ENUM_SERVICE_STATUSW, ENUM_SERVICE_TYPE, EnumDependentServicesW, EnumServicesStatusExW, OpenSCManagerW,
     OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_HANDLE,
-    SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE, SERVICE_AUTO_START, SERVICE_CONFIG,
+    SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONFIG,
     SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START,
-    SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+    SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_ENUMERATE_DEPENDENTS, SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
     SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
 };
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR};
@@ -75,13 +75,19 @@ pub struct Service {
     /// Gehört zu Windows, nicht zu einem installierten Programm
     pub windows: bool,
     pub lock: Option<Lock>,
+    /// Windows legt ihn bei jeder Anmeldung neu an, Änderungen gingen verloren.
+    pub per_login: bool,
 }
+
+pub const PER_LOGIN: &str = "Windows legt diesen Dienst bei jeder Anmeldung neu an";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Start,
     Stop,
     Restart,
+    /// Startart ändern
+    Set(Start),
 }
 
 #[derive(Default)]
@@ -126,15 +132,22 @@ fn work(out: &Mutex<Shared>, recv: &Receiver<(Service, Action)>, changed: impl F
         match recv.recv_timeout(Duration::from_secs(2)) {
             Ok((s, a)) => {
                 let r = act(&s, a);
+                // Die Startart kann sich geändert haben.
+                configs.remove(&s.name);
                 let done = match a {
                     Action::Start => "läuft jetzt",
                     Action::Stop => "ist beendet",
                     Action::Restart => "wurde neu gestartet",
+                    Action::Set(Start::Auto) => "startet jetzt automatisch",
+                    Action::Set(Start::Delayed) => "startet jetzt verzögert",
+                    Action::Set(Start::Disabled) => "ist jetzt deaktiviert",
+                    Action::Set(_) => "startet jetzt nur bei Bedarf",
                 };
                 let mut o = out.lock().unwrap();
                 o.busy = None;
                 o.result = Some(match r {
                     Ok(()) => (format!("{} {done}", s.label), false),
+                    Err(Fail::Denied) if crate::elevate::is_admin() => (format!("{}: Windows erlaubt das nicht", s.label), false),
                     Err(Fail::Denied) => ("Dienste schalten braucht Administratorrechte".into(), true),
                     Err(Fail::Other(t)) => (format!("{}: {t}", s.label), false),
                 });
@@ -231,6 +244,7 @@ fn read(configs: &mut HashMap<String, Config>) -> Option<Vec<Service>> {
                 about: c.about,
                 windows: c.windows,
                 lock,
+                per_login: st.dwServiceType.0 & 0x80 != 0,
                 name,
             }
         })
@@ -302,16 +316,16 @@ fn lock_of(name: &str) -> Option<Lock> {
     }
 }
 
-/// Laufende Dienste, die mit beendet werden müssen, in der nötigen Reihenfolge: (Name, Anzeigename)
-pub fn dependents(name: &str) -> Vec<(String, String)> {
-    let Ok(h) = manager().and_then(|m| open(&m, name, SERVICE_ENUMERATE_DEPENDENTS)) else { return Vec::new() };
+/// Dienste, die diesen brauchen, in der Reihenfolge zum Beenden: (Name, Anzeigename)
+/// `all`: auch solche, die gerade nicht laufen
+pub fn dependents(name: &str, all: bool) -> Result<Vec<(String, String)>, Fail> {
+    let h = manager().and_then(|m| open(&m, name, SERVICE_ENUMERATE_DEPENDENTS))?;
     let mut buf = vec![0u64; 8 * 1024];
     let (mut need, mut n) = (0u32, 0u32);
-    if unsafe { EnumDependentServicesW(h.0, SERVICE_ACTIVE, Some(buf.as_mut_ptr().cast()), (buf.len() * 8) as u32, &mut need, &mut n) }.is_err() {
-        return Vec::new();
-    }
+    let which = if all { SERVICE_STATE_ALL } else { SERVICE_ACTIVE };
+    unsafe { EnumDependentServicesW(h.0, which, Some(buf.as_mut_ptr().cast()), (buf.len() * 8) as u32, &mut need, &mut n) }?;
     let l = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<ENUM_SERVICE_STATUSW>(), n as usize) };
-    l.iter().map(|d| (text(d.lpServiceName), text(d.lpDisplayName))).collect()
+    Ok(l.iter().map(|d| (text(d.lpServiceName), text(d.lpDisplayName))).collect())
 }
 
 /// Führt die Aktion aus und wartet, bis der Dienst wirklich so weit ist.
@@ -320,7 +334,10 @@ fn act(s: &Service, a: Action) -> Result<(), Fail> {
         return Err(Fail::Other(l.text().into()));
     }
     let m = manager()?;
-    let deps = if a == Action::Start { Vec::new() } else { dependents(&s.name) };
+    if let Action::Set(to) = a {
+        return set_start(&m, s, to);
+    }
+    let deps = if a == Action::Start { Vec::new() } else { dependents(&s.name, false)? };
     if let Some(d) = deps.iter().find(|d| lock_of(&d.0).is_some()) {
         return Err(Fail::Other(format!("Davon hängt {} ab, das nicht beendet werden darf", d.1)));
     }
@@ -336,6 +353,40 @@ fn act(s: &Service, a: Action) -> Result<(), Fail> {
         start(&m, &s.name)?;
         for d in deps.iter().rev() {
             start(&m, &d.0)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_start(m: &Handle, s: &Service, to: Start) -> Result<(), Fail> {
+    if s.per_login {
+        return Err(Fail::Other(PER_LOGIN.into()));
+    }
+    if to == Start::Disabled {
+        if let Some(d) = dependents(&s.name, true)?.iter().find(|d| lock_of(&d.0).is_some()) {
+            return Err(Fail::Other(format!("{} braucht ihn, deshalb bleibt er eingeschaltet", d.1)));
+        }
+    }
+    let kind = |t| match t {
+        Start::Auto | Start::Delayed => Some(SERVICE_AUTO_START),
+        Start::Manual => Some(SERVICE_DEMAND_START),
+        Start::Disabled => Some(SERVICE_DISABLED),
+        Start::Unknown => None,
+    };
+    // Unbekannt heißt: beim Hochfahren geladen oder nicht lesbar. Beides bleibt, wie es ist.
+    let (Some(new), Some(old)) = (kind(to), kind(s.start)) else { return Err(Fail::Other("Die Startart lässt sich nicht ändern".into())) };
+    let h = open(m, &s.name, SERVICE_CHANGE_CONFIG)?;
+    let set = |t| unsafe {
+        let same = PCWSTR::null();
+        ChangeServiceConfigW(h.0, ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE), t, SERVICE_ERROR(SERVICE_NO_CHANGE), same, same, None, same, same, same, same)
+    };
+    set(new)?;
+    if new == SERVICE_AUTO_START {
+        let d = SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart: (to == Start::Delayed).into() };
+        if let Err(e) = unsafe { ChangeServiceConfig2W(h.0, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, Some((&raw const d).cast())) } {
+            // Nicht jeder Dienst darf verzögert starten. Dann gilt wieder das Alte.
+            set(old)?;
+            return Err(e.into());
         }
     }
     Ok(())
@@ -410,13 +461,30 @@ mod tests {
         assert!(l.len() > 50);
         let rpc = l.iter().find(|s| s.name.eq_ignore_ascii_case("RpcSs")).unwrap();
         assert!(rpc.state == State::Running && rpc.windows && rpc.start == Start::Auto && !rpc.about.is_empty());
-        for a in [Action::Start, Action::Stop, Action::Restart] {
+        for a in [Action::Start, Action::Stop, Action::Restart, Action::Set(Start::Disabled), Action::Set(Start::Manual)] {
             assert!(matches!(act(rpc, a), Err(Fail::Other(_))));
         }
         // Ohne Adminrechte: abgelehnt, bevor irgendetwas geschieht.
         if !crate::elevate::is_admin() {
             let spooler = l.iter().find(|s| s.name.eq_ignore_ascii_case("Spooler")).unwrap();
             assert_eq!(act(spooler, Action::Restart), Err(Fail::Denied));
+            assert_eq!(act(spooler, Action::Set(spooler.start)), Err(Fail::Denied));
+        }
+    }
+
+    #[test]
+    fn keeps_what_locked_services_need() {
+        // Die Firewall braucht mpsdrv/BFE; gesucht wird ein freier Dienst, von dem ein geschützter abhängt.
+        let l = read(&mut HashMap::new()).unwrap();
+        let needed = l.iter().filter(|s| s.lock.is_none() && !s.per_login && s.start != Start::Unknown).find(|s| {
+            dependents(&s.name, true).is_ok_and(|d| d.iter().any(|d| lock_of(&d.0).is_some()))
+        });
+        if let Some(s) = needed {
+            println!("geprüft an {}", s.name);
+            assert!(matches!(act(s, Action::Set(Start::Disabled)), Err(Fail::Other(_))));
+        }
+        if let Some(s) = l.iter().find(|s| s.per_login && s.lock.is_none()) {
+            assert_eq!(act(s, Action::Set(Start::Manual)), Err(Fail::Other(PER_LOGIN.into())));
         }
     }
 
