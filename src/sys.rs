@@ -268,6 +268,12 @@ pub fn kill(pid: u32, created: i64) -> Result<(), KillError> {
     }
 }
 
+/// Öffnet eine Internetseite. Über den Explorer, damit der Browser auch dann
+/// ohne Adminrechte startet, wenn FerroTasks welche hat.
+pub fn open_page(url: &str) {
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+}
+
 /// Wartet höchstens `ms`, bis ein Prozess beendet ist.
 pub fn wait_for(pid: u32, ms: u32) {
     unsafe {

@@ -441,7 +441,7 @@ mod tests {
         assert!(of_windows(r"C:\WINDOWS\system32\svchost.exe"));
         assert!(of_windows(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4\MsMpEng.exe"));
         assert!(!of_windows(r"C:\WINDOWS\System32\DriverStore\FileRepository\hp.inf\hp.exe"));
-        assert!(!of_windows(r"C:\Program Files\WindowsApps\Claude\x.exe"));
+        assert!(!of_windows(r"C:\Program Files\WindowsApps\App\x.exe"));
         assert!(!of_windows(r"C:\Program Files\PDF24\pdf24.exe"));
     }
 

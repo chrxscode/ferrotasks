@@ -82,6 +82,7 @@ pub struct TasksApp {
     icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
     confirm: Option<Confirm>,
     message: Option<(String, bool, Instant)>,
+    pub(crate) update: crate::update_ui::Updates,
     pub(crate) admin: bool,
     /// FerroFiles.exe im selben Ordner
     neighbour: Option<PathBuf>,
@@ -90,7 +91,7 @@ pub struct TasksApp {
 }
 
 impl TasksApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, updated: bool) -> Self {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         style(&cc.egui_ctx);
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
@@ -118,7 +119,8 @@ impl TasksApp {
             hover_list: false,
             icons: HashMap::new(),
             confirm: None,
-            message: None,
+            message: updated.then(|| (format!("FerroTasks ist jetzt auf Version {}", crate::update::current_version()), false, Instant::now())),
+            update: crate::update_ui::Updates::new(cc),
             admin: crate::elevate::is_admin(),
             neighbour: std::env::current_exe().ok().map(|p| p.with_file_name("FerroFiles.exe")).filter(|p| p.is_file()),
             #[cfg(debug_assertions)]
@@ -205,6 +207,9 @@ impl TasksApp {
                     }
                     if glass::icon_button(ui, Icon::Minus, "Minimieren", true, false).clicked() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    if glass::icon_button(ui, Icon::Info, "Über FerroTasks und Updates", true, false).clicked() {
+                        self.update.open = true;
                     }
                     if self.admin {
                         ui.label(RichText::new("Admin").size(11.5).color(MUTED)).on_hover_text("FerroTasks läuft mit Administratorrechten");
@@ -660,6 +665,10 @@ impl TasksApp {
                     if *denied && ui.button(RichText::new("Als Administrator neu starten").size(12.0).color(ACCENT)).on_hover_text("Der bisherige Verlauf geht dabei verloren").clicked() {
                         restart = true;
                     }
+                } else if let Some(v) = self.update.news() {
+                    if ui.button(RichText::new(format!("Version {v} ist da")).size(12.0).color(ACCENT)).clicked() {
+                        self.update.open = true;
+                    }
                 } else if let Some(p) = s.point(self.at) {
                     let procs: u32 = p.rows.iter().map(|r| r.count as u32).sum();
                     ui.label(small(format!("{} Programme, {procs} Prozesse", p.rows.len())));
@@ -713,6 +722,10 @@ impl TasksApp {
 }
 
 impl eframe::App for TasksApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.update.save(storage);
+    }
+
     fn on_exit(&mut self) {
         crate::net::stop();
     }
@@ -759,7 +772,7 @@ impl eframe::App for TasksApp {
         });
         let typing = ctx.memory(|m| m.focused() == Some(egui::Id::unique("filter")));
         // Bei offener Rückfrage gehören die Tasten nur ihr.
-        if self.confirm.is_none() && !self.services.as_ref().is_some_and(|v| v.asking()) {
+        if self.confirm.is_none() && !self.update.open && !self.services.as_ref().is_some_and(|v| v.asking()) {
             if !typing && self.processes() && ctx.input(|i| i.key_pressed(Key::Delete)) {
                 self.ask_kill(&s);
             }
@@ -776,6 +789,9 @@ impl eframe::App for TasksApp {
         drop(s);
         self.confirm_ui(&ctx);
         self.services_ask(&ctx);
+        if let Some(m) = self.update.show(&ctx) {
+            self.say(m, false);
+        }
         self.resize(&ctx);
     }
 }

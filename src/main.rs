@@ -10,11 +10,14 @@ mod gpu;
 mod icons;
 mod monitor;
 mod net;
+mod notes;
 #[cfg(debug_assertions)]
 mod script;
 mod services;
 mod services_ui;
 mod sys;
+mod update;
+mod update_ui;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::{egui, wgpu};
@@ -33,8 +36,9 @@ fn main() {
     if let Some(pid) = args.iter().find_map(|a| a.strip_prefix("--wait-pid=")?.parse().ok()) {
         sys::wait_for(pid, 15_000);
     }
+    let updated = update::on_startup(&args);
     let fallback = args.iter().any(|a| a == "--fallback-renderer");
-    let Err(e) = run(fallback) else { return };
+    let Err(e) = run(fallback, updated) else { return };
     // Eine zweite Ereignisschleife im selben Prozess geht nicht, daher neu starten.
     if !fallback {
         if let Ok(exe) = std::env::current_exe() {
@@ -46,7 +50,7 @@ fn main() {
     message(&format!("FerroTasks konnte die Oberfläche nicht starten.\n\n{e}"));
 }
 
-fn run(fallback: bool) -> eframe::Result {
+fn run(fallback: bool, updated: bool) -> eframe::Result {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = if fallback { wgpu::Backends::all() } else { wgpu::Backends::DX12 };
     // Nur so kann DirectX 12 durchsichtige Fenster zeichnen.
@@ -73,7 +77,7 @@ fn run(fallback: bool) -> eframe::Result {
         persist_window: focus,
         ..Default::default()
     };
-    eframe::run_native("FerroTasks", options, Box::new(|cc| Ok(Box::new(app::TasksApp::new(cc)))))
+    eframe::run_native("FerroTasks", options, Box::new(|cc| Ok(Box::new(app::TasksApp::new(cc, updated)))))
 }
 
 /// Fenstersymbol: orange Pulslinie auf dunklem Grund
