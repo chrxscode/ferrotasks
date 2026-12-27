@@ -2,6 +2,7 @@
 
 mod app;
 mod autostart;
+mod autostart_more;
 mod autostart_ui;
 mod elevate;
 mod glass;

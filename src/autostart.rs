@@ -3,18 +3,20 @@
 //! Ein- und ausgeschaltet wird wie im Windows-Taskmanager über
 //! `StartupApproved`: Der Eintrag selbst bleibt unangetastet, es ändert sich
 //! nur ein Merker. Beide Programme zeigen deshalb immer denselben Stand.
+//! Store-Apps und geplante Aufgaben stehen in `autostart_more`.
 
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::core::{HSTRING, PWSTR};
 
+use crate::autostart_more as more;
 use crate::monitor::{self, Lock};
 use crate::sys;
 
@@ -24,6 +26,8 @@ enum Source {
     /// 32-Bit-Programme, nur für alle Benutzer
     Run32,
     Folder,
+    Store,
+    Task,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,12 +45,26 @@ pub struct Entry {
     source: Source,
     pub enabled: bool,
     pub lock: Option<Lock>,
+    /// Aufgabe, die nicht nur beim Anmelden läuft
+    pub also: bool,
 }
 
 impl Entry {
     /// Eindeutig innerhalb der Liste
     pub fn id(&self) -> String {
         format!("{:?} {} {}", self.source, self.everyone, self.key)
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self.source {
+            Source::Store => "Store-App",
+            Source::Task => "Aufgabe",
+            _ => "Programm",
+        }
+    }
+
+    pub fn is_task(&self) -> bool {
+        self.source == Source::Task
     }
 
     /// Derselbe Eintrag, auch wenn er inzwischen umgeschaltet wurde
@@ -62,6 +80,8 @@ pub struct Place {
     machine: (HKEY, String),
     user_folder: Option<PathBuf>,
     common_folder: Option<PathBuf>,
+    /// Auch geplante Aufgaben zeigen; einen Übungsbereich gibt es dafür nicht.
+    tasks: bool,
 }
 
 // SAFETY: enthält nur die festen, prozessweiten Wurzelschlüssel.
@@ -75,6 +95,7 @@ impl Place {
             machine: (HKEY_LOCAL_MACHINE, "Software".into()),
             user_folder: folder("APPDATA"),
             common_folder: folder("ProgramData"),
+            tasks: true,
         }
     }
 
@@ -86,6 +107,7 @@ impl Place {
             machine: (HKEY_CURRENT_USER, format!(r"Software\{name}\Alle")),
             user_folder: None,
             common_folder: None,
+            tasks: false,
         }
     }
 
@@ -115,6 +137,26 @@ impl Place {
                 }
             }
         }
+        let more = |f: more::Found, source| {
+            let exe = f.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let gone = |p: &PathBuf| p.is_absolute() && !p.to_string_lossy().starts_with(r"\\") && !more::in_store(p) && p.symlink_metadata().is_err();
+            Entry {
+                missing: f.path.as_ref().is_some_and(gone),
+                lock: monitor::lock_of(&exe, None, 1, 0),
+                key: f.key,
+                label: f.label,
+                command: f.command,
+                path: f.path,
+                everyone: f.everyone,
+                source,
+                enabled: f.enabled,
+                also: f.also,
+            }
+        };
+        out.extend(more::store(self.user.0, &self.user.1).into_iter().map(|f| more(f, Source::Store)));
+        if self.tasks {
+            out.extend(more::tasks().into_iter().map(|f| more(f, Source::Task)));
+        }
         out.sort_by_cached_key(|e| e.label.to_lowercase());
         out
     }
@@ -143,6 +185,7 @@ impl Place {
             everyone,
             source,
             enabled,
+            also: false,
         }
     }
 
@@ -152,12 +195,18 @@ impl Place {
             Source::Run => "Run",
             Source::Run32 => "Run32",
             Source::Folder => "StartupFolder",
+            Source::Store | Source::Task => unreachable!("haben eigene Merker"),
         };
         (*hive, format!(r"{base}\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{name}"))
     }
 
     /// Schaltet einen Eintrag und liest zur Kontrolle nach.
     pub fn set(&self, e: &Entry, on: bool) -> Result<(), SetError> {
+        match e.source {
+            Source::Store => return more::set_store(self.user.0, &self.user.1, &e.key, on),
+            Source::Task => return more::set_task(&e.key, on),
+            _ => {}
+        }
         let (hive, path) = self.approved(e.everyone, e.source);
         let old = Key::open(hive, &path).ok().and_then(|k| k.bytes(&e.key));
         let new = flag(old.as_deref(), on, unsafe { GetSystemTimeAsFileTime() }.into_ticks());
@@ -170,6 +219,8 @@ impl Place {
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum SetError {
     Denied,
+    /// Von der Organisation festgelegt
+    Policy,
     Failed,
 }
 
@@ -227,7 +278,7 @@ fn expand(s: &str) -> String {
     if n == 0 || n > buf.len() { s.into() } else { String::from_utf16_lossy(&buf[..n - 1]) }
 }
 
-struct Key(HKEY);
+pub struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
         let _ = unsafe { RegCloseKey(self.0) };
@@ -235,13 +286,13 @@ impl Drop for Key {
 }
 
 impl Key {
-    fn open(hive: HKEY, path: &str) -> Result<Key, SetError> {
+    pub fn open(hive: HKEY, path: &str) -> Result<Key, SetError> {
         let mut k = HKEY::default();
         let r = unsafe { RegOpenKeyExW(hive, &HSTRING::from(path), None, KEY_READ | KEY_WOW64_64KEY, &mut k) };
         if r == ERROR_SUCCESS { Ok(Key(k)) } else { Err(SetError::Failed) }
     }
 
-    fn create(hive: HKEY, path: &str) -> Result<Key, SetError> {
+    pub fn create(hive: HKEY, path: &str) -> Result<Key, SetError> {
         let mut k = HKEY::default();
         let r = unsafe { RegCreateKeyExW(hive, &HSTRING::from(path), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY, None, &mut k, None) };
         match r {
@@ -270,6 +321,32 @@ impl Key {
         out
     }
 
+    /// Namen der Unterschlüssel
+    pub fn keys(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut name = [0u16; 256];
+        for i in 0.. {
+            let mut n = name.len() as u32;
+            if unsafe { RegEnumKeyExW(self.0, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None) } != ERROR_SUCCESS {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&name[..n as usize]));
+        }
+        out
+    }
+
+    pub fn number(&self, name: &str) -> Option<u32> {
+        Some(u32::from_le_bytes(self.bytes(name)?.try_into().ok()?))
+    }
+
+    pub fn set_number(&self, name: &str, n: u32) -> Result<(), SetError> {
+        self.write(name, REG_DWORD, &n.to_le_bytes())
+    }
+
+    pub fn set_long(&self, name: &str, n: u64) -> Result<(), SetError> {
+        self.write(name, REG_QWORD, &n.to_le_bytes())
+    }
+
     fn bytes(&self, name: &str) -> Option<Vec<u8>> {
         let mut b = vec![0u8; 64];
         let mut n = b.len() as u32;
@@ -278,7 +355,11 @@ impl Key {
     }
 
     fn set_bytes(&self, name: &str, b: &[u8]) -> Result<(), SetError> {
-        match unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, REG_BINARY, Some(b)) } {
+        self.write(name, REG_BINARY, b)
+    }
+
+    fn write(&self, name: &str, kind: REG_VALUE_TYPE, b: &[u8]) -> Result<(), SetError> {
+        match unsafe { RegSetValueExW(self.0, &HSTRING::from(name), None, kind, Some(b)) } {
             ERROR_SUCCESS => Ok(()),
             ERROR_ACCESS_DENIED => Err(SetError::Denied),
             _ => Err(SetError::Failed),
@@ -332,6 +413,29 @@ mod tests {
     }
 
     #[test]
+    fn switches_store_apps() {
+        // Eine App, die es auf dem PC gibt, aber mit einem Merker im eigenen Bereich
+        let Some(real) = Place::windows().read().into_iter().find(|e| e.source == Source::Store) else { return };
+        let name = "FerroTasks-Test-Store";
+        let place = Place::practice(name);
+        let at = format!(r"Software\{name}\Benutzer\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\{}", real.key);
+        let state = || Key::open(HKEY_CURRENT_USER, &at).unwrap().number("State");
+        Key::create(HKEY_CURRENT_USER, &at).unwrap().set_number("State", 2).unwrap();
+        let one = || place.read().into_iter().next().unwrap();
+        let e = one();
+        assert!(e.enabled && e.label == real.label && e.kind() == "Store-App");
+        place.set(&e, false).unwrap();
+        assert!(!one().enabled && state() == Some(1));
+        place.set(&e, true).unwrap();
+        assert!(one() == e && state() == Some(2));
+        // Vorgaben der Organisation bleiben stehen.
+        Key::create(HKEY_CURRENT_USER, &at).unwrap().set_number("State", 4).unwrap();
+        assert_eq!(place.set(&e, false), Err(SetError::Policy));
+        assert_eq!(state(), Some(4));
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"Software\{name}"))) }.ok().unwrap();
+    }
+
+    #[test]
     fn everyone_needs_admin() {
         if crate::elevate::is_admin() {
             return;
@@ -349,7 +453,7 @@ mod tests {
         let l = Place::windows().read();
         println!("{} Einträge in {} ms", l.len(), t.elapsed().as_millis());
         for e in l {
-            println!("{}|{}|{}|{}|{:?}|{:?}", if e.enabled { "AN" } else { "AUS" }, e.key, e.label, e.missing, e.lock, e.path);
+            println!("{}|{}|{}|{}|{}|{}|{:?}|{:?}", e.kind(), e.everyone, if e.enabled { "AN" } else { "AUS" }, e.key, e.label, e.missing, e.lock, e.path);
         }
     }
 }

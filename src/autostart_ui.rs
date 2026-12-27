@@ -10,6 +10,8 @@ use crate::monitor::{State, bytes};
 const TEXT: Color32 = Color32::from_rgb(0xF1, 0xF1, 0xF3);
 /// Breite der Spalten „Gilt für“ und „Speicher jetzt“ sowie des Schalters
 const COLS: [f32; 3] = [130.0, 110.0, 70.0];
+/// Breite der Spalte „Art“
+const KIND: f32 = 90.0;
 
 pub struct Startup {
     place: Place,
@@ -49,14 +51,16 @@ impl TasksApp {
             self.menu = menu;
         }
         let Some(st) = &self.startup else { return };
-        let on = st.entries.iter().filter(|e| e.enabled).count();
-        let off = st.entries.len() - on;
+        let on = st.entries.iter().filter(|e| e.enabled && !e.is_task()).count();
+        let tasks = st.entries.iter().filter(|e| e.enabled && e.is_task()).count();
+        let off = st.entries.len() - on - tasks;
         ui.add_space(8.0);
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
             let t = if on == 0 { "Kein Programm startet mit Windows".into() } else { count(on, "Programm startet mit Windows", "Programme starten mit Windows") };
             ui.label(RichText::new(t).size(19.0).color(Color32::WHITE));
-            let t = if off == 0 { String::new() } else { count(off, "weiteres ist ausgeschaltet. ", "weitere sind ausgeschaltet. ") };
-            ui.label(RichText::new(t + "Änderungen gelten ab der nächsten Anmeldung.").color(MUTED));
+            let extra = if tasks == 0 { String::new() } else { format!("Dazu {}", count(tasks, "geplante Aufgabe. ", "geplante Aufgaben. ")) };
+            let t = if off == 0 { String::new() } else { count(off, "ist ausgeschaltet. ", "sind ausgeschaltet. ") };
+            ui.label(RichText::new(extra + &t + "Änderungen gelten ab der nächsten Anmeldung.").color(MUTED));
         });
         ui.add_space(10.0);
         ui.scope(|ui| {
@@ -89,6 +93,7 @@ impl TasksApp {
             let put = |x: f32, a: Align2, t: &str| ui.painter().text(pos2(x, head.center().y), a, t, FontId::proportional(12.0), MUTED);
             put(head.left() + 10.0, Align2::LEFT_CENTER, "Name");
             put(right - COLS[2] - COLS[1] - COLS[0] + 14.0, Align2::LEFT_CENTER, "Gilt für");
+            put(right - COLS.iter().sum::<f32>() + 14.0 - KIND, Align2::LEFT_CENTER, "Art");
             put(right - COLS[2], Align2::RIGHT_CENTER, "Speicher jetzt");
             put(right, Align2::RIGHT_CENTER, "Startet");
             if list.is_empty() {
@@ -127,13 +132,14 @@ impl TasksApp {
         let font = FontId::proportional(13.5);
         let x = rect.left() + 40.0;
         let mut job = egui::text::LayoutJob::simple_singleline(e.label.clone(), font.clone(), if e.enabled { TEXT } else { white(130) });
-        job.wrap = egui::text::TextWrapping::truncate_at_width((scope - x - 30.0).max(40.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((scope - KIND - x - 30.0).max(40.0));
         let g = p.layout_job(job);
         let end = x + g.size().x;
         p.galley(pos2(x, mid - g.size().y / 2.0), g, TEXT);
         if e.lock.is_some() {
             glass::paint_icon(&p, Rect::from_center_size(pos2(end + 15.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
         }
+        p.text(pos2(scope - KIND, mid), Align2::LEFT_CENTER, e.kind(), font.clone(), MUTED);
         p.text(pos2(scope, mid), Align2::LEFT_CENTER, if e.everyone { "Alle Benutzer" } else { "Nur dich" }, font.clone(), MUTED);
         // Belegt das Programm gerade Speicher? Nur vergleichbar über die Programmdatei.
         let mem = s.history.back().and_then(|h| h.rows.iter().find(|r| s.apps[r.app as usize].path.as_ref().zip(e.path.as_ref()).is_some_and(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b)))).map(|r| r.mem);
@@ -166,7 +172,13 @@ impl TasksApp {
         }
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &e.label));
         if ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| m.x < end + 25.0) {
-            r.on_hover_text_at_pointer(&e.command);
+            r.on_hover_ui_at_pointer(|ui| {
+                ui.set_max_width(460.0);
+                ui.label(&e.command);
+                if e.also {
+                    ui.label(RichText::new("Läuft auch zu anderen Zeiten. Ausschalten stoppt sie ganz.").color(ACCENT));
+                }
+            });
         }
     }
 
@@ -176,7 +188,10 @@ impl TasksApp {
         // Immer neu lesen, damit der Schalter zeigt, was wirklich gilt.
         st.entries = st.place.read();
         match r {
+            Ok(()) if e.also => self.say(format!("{} läuft {}", e.label, if e.enabled { "nicht mehr, auch nicht zu anderen Zeiten" } else { "wieder" }), false),
             Ok(()) => self.say(format!("{} startet {} mit Windows", e.label, if e.enabled { "nicht mehr" } else { "wieder" }), false),
+            Err(SetError::Policy) => self.say(format!("{}: Das legt deine Organisation fest", e.label), false),
+            Err(SetError::Denied) if e.is_task() => self.say("Diese Aufgabe umzuschalten braucht Administratorrechte", !self.admin),
             Err(SetError::Denied) => self.say("Das gilt für alle Benutzer und braucht Administratorrechte", !self.admin),
             Err(SetError::Failed) => self.say(format!("{} ließ sich nicht umschalten", e.label), false),
         }
