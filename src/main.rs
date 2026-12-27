@@ -18,6 +18,7 @@ mod script;
 mod services;
 mod services_ui;
 mod sys;
+mod tray;
 mod update;
 mod update_ui;
 
@@ -40,6 +41,14 @@ fn main() {
         sys::wait_for(pid, 15_000);
     }
     let updated = update::on_startup(&args);
+    // Ein Neustart wartet oben auf das alte Fenster, sonst reicht eines.
+    #[cfg(debug_assertions)]
+    let single = !script::active();
+    #[cfg(not(debug_assertions))]
+    let single = true;
+    if single && tray::running(!args.iter().any(|a| a == tray::ARG)) {
+        return;
+    }
     let fallback = args.iter().any(|a| a == "--fallback-renderer");
     let Err(e) = run(fallback, updated) else { return };
     // Eine zweite Ereignisschleife im selben Prozess geht nicht, daher neu starten.

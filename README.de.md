@@ -21,6 +21,8 @@ Die EXE ist nicht signiert. Windows kann beim ersten Start deshalb nachfragen.
 ## Funktionen
 
 * **Rückblick:** Die letzten zehn Minuten als Kurve. Ein Klick darauf zeigt, welche Programme in dem Moment wie viel gebraucht haben.
+* **Im Hintergrund:** Auf Wunsch läuft FerroTasks nach dem Schließen neben der Uhr weiter und startet mit Windows.
+  So reicht der Rückblick auch in die Zeit, in der das Fenster zu war. Beides ist anfangs aus und steht im ⓘ oben rechts.
 * **Programme statt Prozesse:** Zusammengehörige Prozesse stehen in einer Zeile und lassen sich aufklappen.
 * **Prozessor, Grafik, Speicher, Ein-/Ausgabe und Netzwerk** je Programm. Netzwerk je Programm braucht Adminrechte.
 * **Autostart:** Programme, Store-Apps und geplante Aufgaben an- und ausschalten.

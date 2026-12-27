@@ -96,6 +96,7 @@ impl TasksApp {
         style(&cc.egui_ctx);
         if let Some(s) = cc.storage {
             crate::lang::load(s);
+            crate::tray::load(s);
         }
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
@@ -103,8 +104,17 @@ impl TasksApp {
             _ => None,
         };
         let ctx = cc.egui_ctx.clone();
+        let shared = monitor::start(move || {
+            // Ohne Fenster gibt es nichts zu zeichnen.
+            if !crate::tray::hidden() {
+                ctx.request_repaint();
+            }
+        });
+        if let Some(h) = hwnd {
+            crate::tray::start(h, cc.egui_ctx.clone(), shared.clone(), std::env::args().any(|a| a == crate::tray::ARG));
+        }
         TasksApp {
-            shared: monitor::start(move || ctx.request_repaint()),
+            shared,
             blur: hwnd.is_some_and(glass::enable_blur),
             hwnd,
             clear: Default::default(),
@@ -693,7 +703,7 @@ impl TasksApp {
         });
         if restart {
             match crate::elevate::restart_as_admin(if self.startup.is_some() { " --autostart" } else if self.services.is_some() { " --dienste" } else { "" }) {
-                Ok(()) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                Ok(()) => crate::tray::quit(ui.ctx()),
                 Err(e) => self.say(e, false),
             }
         }
@@ -728,10 +738,18 @@ impl eframe::App for TasksApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.update.save(storage);
         crate::lang::save(storage);
+        crate::tray::save(storage);
     }
 
     fn on_exit(&mut self) {
         crate::net::stop();
+        crate::tray::remove();
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) && crate::tray::close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {

@@ -64,7 +64,8 @@ impl Script {
                 let file = rest.to_string();
                 ctx.request_screenshot(move |i| std::fs::write(file, bmp(&i)).unwrap());
             }
-            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "zu" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            _ => crate::tray::quit(ctx),
         }
     }
 }

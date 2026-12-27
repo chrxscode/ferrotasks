@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS};
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ, REG_VALUE_TYPE,
-    RegCloseKey, RegCreateKeyExW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, RegSetKeyValueW, RegSetValueExW,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::core::{HSTRING, PWSTR};
@@ -216,6 +216,39 @@ impl Place {
     }
 }
 
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+fn own_command() -> Option<String> {
+    Some(format!("\"{}\" {}", std::env::current_exe().ok()?.display(), crate::tray::ARG))
+}
+
+/// Startet diese FerroTasks.exe mit Windows?
+pub fn own() -> bool {
+    let entry = Key::open(HKEY_CURRENT_USER, RUN).ok().and_then(|k| k.bytes("FerroTasks"));
+    let (Some(e), Some(c)) = (entry, own_command()) else { return false };
+    let e: Vec<u16> = e.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let off = Key::open(HKEY_CURRENT_USER, RUN_APPROVED).ok().and_then(|k| k.bytes("FerroTasks")).is_some_and(|b| !allowed(&b));
+    String::from_utf16_lossy(&e).trim_end_matches('\0').eq_ignore_ascii_case(&c) && !off
+}
+
+/// Trägt FerroTasks für den eigenen Benutzer ein oder aus.
+pub fn set_own(on: bool) -> Result<(), String> {
+    let name = HSTRING::from("FerroTasks");
+    let run = HSTRING::from(RUN);
+    unsafe {
+        // Ein altes „ausgeschaltet“ gilt sonst weiter.
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN_APPROVED), &name);
+        if on {
+            let c: Vec<u16> = own_command().unwrap_or_default().encode_utf16().chain([0]).collect();
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &run, &name, REG_SZ.0, Some(c.as_ptr().cast()), c.len() as u32 * 2);
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &run, &name);
+        }
+    }
+    if own() == on { Ok(()) } else { Err(t!("Der Autostart ließ sich nicht ändern", "Couldn’t change the startup entry").into()) }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum SetError {
     Denied,
@@ -348,7 +381,7 @@ impl Key {
     }
 
     fn bytes(&self, name: &str) -> Option<Vec<u8>> {
-        let mut b = vec![0u8; 64];
+        let mut b = vec![0u8; 4096];
         let mut n = b.len() as u32;
         let r = unsafe { RegQueryValueExW(self.0, &HSTRING::from(name), None, None, Some(b.as_mut_ptr()), Some(&mut n)) };
         (r == ERROR_SUCCESS).then(|| b[..n as usize].to_vec())

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 
 use crate::app::MUTED;
+use crate::autostart;
 use crate::glass::{self, ACCENT, Icon};
 use crate::monitor::bytes;
 use crate::update::{self, State, Updater};
@@ -63,7 +64,7 @@ impl Updates {
                 self.open = false;
                 // Der neue Prozess wartet, bis dieser beendet ist.
                 if update::restart() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    crate::tray::quit(ctx);
                 } else {
                     return Some(tf!("Version {v} ist installiert, bitte FerroTasks neu starten", "Version {v} is installed, please restart FerroTasks"));
                 }
@@ -75,6 +76,7 @@ impl Updates {
         }
         let loading = matches!(state, State::Downloading(_));
         let frame = egui::Frame::window(&ctx.global_style()).inner_margin(20);
+        let mut failed = None;
         let m = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new(format!("FerroTasks {}", update::current_version())).size(16.0).color(Color32::WHITE));
@@ -100,6 +102,21 @@ impl Updates {
             ui.spacing_mut().interact_size.y = 30.0;
             if glass::item(ui, if self.auto { Icon::Check } else { Icon::Empty }, t!("Beim Start nach Updates suchen", "Check for updates when FerroTasks starts"), self.auto, true).clicked() {
                 self.auto = !self.auto;
+            }
+            let on = crate::tray::on();
+            if glass::item(ui, if on { Icon::Check } else { Icon::Empty }, t!("Nach dem Schließen neben der Uhr weiterlaufen", "Keep running next to the clock when closed"), on, true)
+                .on_hover_text(t!("Der Rückblick läuft weiter. Ganz beenden geht mit einem Rechtsklick auf das Symbol.", "The history keeps recording. To quit, right-click the icon."))
+                .clicked()
+            {
+                crate::tray::set(!on);
+            }
+            let start = autostart::own();
+            if glass::item(ui, if start { Icon::Check } else { Icon::Empty }, t!("Mit Windows starten, ohne Fenster", "Start with Windows, without a window"), start, true).clicked() {
+                if let Err(e) = autostart::set_own(!start) {
+                    failed = Some(e);
+                } else if !start && !on {
+                    crate::tray::set(true);
+                }
             }
             if glass::item(ui, Icon::Folder, t!("Projektseite auf GitHub", "Project page on GitHub"), false, true).clicked() {
                 crate::sys::open_page(&format!("https://github.com/{}", update::REPO));
@@ -143,6 +160,6 @@ impl Updates {
         if m.should_close() && !loading {
             self.open = false;
         }
-        None
+        failed
     }
 }

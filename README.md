@@ -21,6 +21,8 @@ The EXE is not signed, so Windows may ask for confirmation the first time you ru
 ## Features
 
 * **Look back:** The last ten minutes as a curve. Click it to see which programs used how much at that moment.
+* **In the background:** If you like, FerroTasks keeps running next to the clock when you close it and starts with Windows.
+  That way the history also covers the time the window was closed. Both are off at first and can be found under ⓘ at the top right.
 * **Programs, not processes:** Processes that belong together share one row, which you can expand.
 * **CPU, GPU, memory, disk and I/O, and network** per program. Network per program needs administrator rights.
 * **Startup:** Turn programs, Store apps and scheduled tasks on and off. Windows' own tasks are not shown.
