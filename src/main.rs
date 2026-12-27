@@ -5,6 +5,7 @@ mod autostart;
 mod autostart_ui;
 mod elevate;
 mod glass;
+mod gpu;
 mod icons;
 mod monitor;
 mod net;
@@ -61,7 +62,7 @@ fn run(fallback: bool) -> eframe::Result {
             .with_title("FerroTasks")
             .with_icon(Arc::new(logo()))
             .with_inner_size([860.0, 680.0])
-            .with_min_inner_size([620.0, 460.0])
+            .with_min_inner_size([720.0, 460.0])
             .with_active(focus)
             .with_transparent(true)
             .with_decorations(false),

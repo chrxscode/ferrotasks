@@ -7,18 +7,19 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Panel, Rect, ResizeDirection, RichText, Sense, Shape, Stroke, ViewportCommand, pos2, vec2};
 
 use crate::glass::{self, ACCENT, Icon, white};
-use crate::monitor::{self, KEEP, Lock, Proc, Shared, State, bytes, dec};
+use crate::monitor::{self, KEEP, Lock, Metric, Proc, Shared, State, bytes, dec};
 use crate::sys::{self, KillError};
 
 pub(crate) const MUTED: Color32 = Color32::from_rgb(0xA9, 0xA9, 0xAE);
 pub(crate) const ROW: f32 = 32.0;
-/// Breite der Spalten CPU, Speicher, Ein-/Ausgabe, Netzwerk
-const COLS: [f32; 4] = [76.0, 86.0, 100.0, 90.0];
+/// Breite der Spalten CPU, Grafik, Speicher, Ein-/Ausgabe, Netzwerk
+const COLS: [f32; 5] = [70.0, 74.0, 86.0, 98.0, 88.0];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Sort {
     Name,
     Cpu,
+    Gpu,
     Mem,
     Io,
     Net,
@@ -46,6 +47,7 @@ struct Line {
     count: u16,
     lock: Option<Lock>,
     cpu: f32,
+    gpu: f32,
     mem: u64,
     io: f32,
     net: f32,
@@ -61,7 +63,7 @@ pub struct TasksApp {
     hwnd: Option<windows::Win32::Foundation::HWND>,
     blur: bool,
     clear: (egui::Vec2, u8),
-    by_mem: bool,
+    about: Metric,
     pub(crate) startup: Option<crate::autostart_ui::Startup>,
     sort: Sort,
     desc: bool,
@@ -98,7 +100,7 @@ impl TasksApp {
             blur: hwnd.is_some_and(glass::enable_blur),
             hwnd,
             clear: Default::default(),
-            by_mem: false,
+            about: Metric::Cpu,
             startup: std::env::args().any(|a| a == "--autostart").then(crate::autostart_ui::Startup::open),
             sort: Sort::Cpu,
             desc: true,
@@ -151,13 +153,17 @@ impl TasksApp {
                 glass::paint_icon(ui.painter(), r, Icon::Pulse, ACCENT);
                 ui.label(RichText::new("FerroTasks").size(14.5).color(Color32::WHITE));
                 ui.add_space(8.0);
-                for (icon, name, mem) in [(Icon::Cpu, "Prozessor", false), (Icon::Memory, "Speicher", true)] {
-                    if glass::item(ui, icon, name, self.startup.is_none() && self.by_mem == mem, true).clicked() {
+                for (icon, name, about, sort) in [
+                    (Icon::Cpu, "Prozessor", Metric::Cpu, Sort::Cpu),
+                    (Icon::Gpu, "Grafik", Metric::Gpu, Sort::Gpu),
+                    (Icon::Memory, "Speicher", Metric::Mem, Sort::Mem),
+                ] {
+                    if glass::item(ui, icon, name, self.startup.is_none() && self.about == about, true).clicked() {
                         if self.startup.take().is_some() {
                             self.filter.clear();
                         }
-                        self.by_mem = mem;
-                        (self.sort, self.desc) = (if mem { Sort::Mem } else { Sort::Cpu }, true);
+                        self.about = about;
+                        (self.sort, self.desc) = (sort, true);
                         self.order.clear();
                     }
                 }
@@ -188,7 +194,7 @@ impl TasksApp {
 
     fn verdict(&self, ui: &mut egui::Ui, s: &State) {
         ui.add_space(8.0);
-        let v = s.point(self.at).map(|p| monitor::verdict(p, &s.apps, s.mem_total, self.at.is_none(), self.by_mem));
+        let v = s.point(self.at).map(|p| monitor::verdict(p, &s.apps, s.mem_total, self.at.is_none(), self.about));
         let (who, text, detail) = v.map_or((None, "Erste Messung läuft …".into(), " ".into()), |v| (v.who, v.text, v.detail));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -211,7 +217,12 @@ impl TasksApp {
         let y = |v: f32| base - v.clamp(0.0, 1.0) * (rect.height() - 8.0);
         let p = ui.painter_at(rect.expand(6.0));
         p.line_segment([pos2(rect.left(), base), pos2(rect.right(), base)], Stroke::new(1.0, white(20)));
-        let mut pts: Vec<egui::Pos2> = s.history.iter().map(|h| pos2(x(h.at), y(if self.by_mem { h.mem as f32 / s.mem_total.max(1) as f32 } else { h.cpu / 100.0 }))).collect();
+        let value = |h: &monitor::Point| match self.about {
+            Metric::Cpu => h.cpu / 100.0,
+            Metric::Gpu => h.gpu.unwrap_or(0.0) / 100.0,
+            Metric::Mem => h.mem as f32 / s.mem_total.max(1) as f32,
+        };
+        let mut pts: Vec<egui::Pos2> = s.history.iter().map(|h| pos2(x(h.at), y(value(h)))).collect();
         if let Some(l) = pts.last().copied() {
             pts.push(pos2(rect.right(), l.y));
         }
@@ -281,7 +292,7 @@ impl TasksApp {
             .iter()
             .map(|r| {
                 let a = &s.apps[r.app as usize];
-                Line { sel: Sel::App(r.app), label: a.label.clone(), count: r.count, lock: a.lock, cpu: r.cpu, mem: r.mem, io: r.io, net: r.net }
+                Line { sel: Sel::App(r.app), label: a.label.clone(), count: r.count, lock: a.lock, cpu: r.cpu, gpu: r.gpu, mem: r.mem, io: r.io, net: r.net }
             })
             .filter(|l| q.is_empty() || l.label.to_lowercase().contains(&q) || s.apps[l.sel.app() as usize].exe.to_lowercase().contains(&q))
             .collect();
@@ -290,6 +301,7 @@ impl TasksApp {
             let o = match sort {
                 Sort::Name => a.label.to_lowercase().cmp(&b.label.to_lowercase()),
                 Sort::Cpu => a.cpu.total_cmp(&b.cpu),
+                Sort::Gpu => a.gpu.total_cmp(&b.gpu),
                 Sort::Mem => a.mem.cmp(&b.mem),
                 Sort::Io => a.io.total_cmp(&b.io),
                 Sort::Net => a.net.total_cmp(&b.net),
@@ -316,7 +328,7 @@ impl TasksApp {
                     .procs
                     .iter()
                     .filter(|p| p.app == app)
-                    .map(|p| Line { sel: Sel::Proc(app, p.pid, p.created), label: format!("Prozess {}", p.pid), count: 1, lock, cpu: p.cpu, mem: p.mem, io: p.io, net: p.net })
+                    .map(|p| Line { sel: Sel::Proc(app, p.pid, p.created), label: format!("Prozess {}", p.pid), count: 1, lock, cpu: p.cpu, gpu: p.gpu, mem: p.mem, io: p.io, net: p.net })
                     .collect();
                 kids.sort_by(|a, b| b.mem.cmp(&a.mem));
                 out.extend(kids);
@@ -466,15 +478,15 @@ impl TasksApp {
             // Spaltenköpfe
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
             let right = |i: usize| head.right() - 14.0 - COLS[i + 1..].iter().sum::<f32>();
-            let cols = [
-                (Sort::Name, "Name", Rect::from_min_max(head.min, pos2(head.left() + 90.0, head.bottom()))),
-                (Sort::Cpu, "CPU", Rect::from_min_max(pos2(right(0) - COLS[0] + 8.0, head.top()), pos2(right(0) + 8.0, head.bottom()))),
-                (Sort::Mem, "Speicher", Rect::from_min_max(pos2(right(1) - COLS[1] + 8.0, head.top()), pos2(right(1) + 8.0, head.bottom()))),
-                (Sort::Io, "Ein-/Ausgabe", Rect::from_min_max(pos2(right(2) - COLS[2] + 8.0, head.top()), pos2(right(2) + 8.0, head.bottom()))),
-                (Sort::Net, "Netzwerk", Rect::from_min_max(pos2(right(3) - COLS[3] + 8.0, head.top()), pos2(right(3) + 8.0, head.bottom()))),
-            ];
+            let mut cols = vec![(Sort::Name, "Name", Rect::from_min_max(head.min, pos2(head.left() + 90.0, head.bottom())))];
+            for (i, (sort, name)) in [(Sort::Cpu, "CPU"), (Sort::Gpu, "Grafik"), (Sort::Mem, "Speicher"), (Sort::Io, "Ein-/Ausgabe"), (Sort::Net, "Netzwerk")].into_iter().enumerate() {
+                cols.push((sort, name, Rect::from_min_max(pos2(right(i) - COLS[i] + 8.0, head.top()), pos2(right(i) + 8.0, head.bottom()))));
+            }
             for (sort, name, rect) in cols {
                 let mut r = ui.interact(rect, egui::Id::unique(("head", name)), Sense::click());
+                if sort == Sort::Gpu {
+                    r = r.on_hover_text("Das am stärksten ausgelastete Rechenwerk der Grafikkarte zählt, zum Beispiel 3D oder Video");
+                }
                 if sort == Sort::Io {
                     r = r.on_hover_text("Alles, was das Programm liest und schreibt, vor allem auf Datenträger");
                 }
@@ -566,8 +578,11 @@ impl TasksApp {
         if l.lock.is_some() && !kid {
             glass::paint_icon(&p, Rect::from_center_size(pos2(x + 7.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
         }
+        let percent = |v: f32| (format!("{} %", dec(v)), if v >= 25.0 { ACCENT } else if v >= 0.05 { Color32::from_rgb(0xF1, 0xF1, 0xF3) } else { white(95) });
+        let gpu_known = s.point(self.at).is_some_and(|p| p.gpu.is_some());
         let vals = [
-            (format!("{} %", dec(l.cpu)), if l.cpu >= 25.0 { ACCENT } else if l.cpu >= 0.05 { Color32::from_rgb(0xF1, 0xF1, 0xF3) } else { white(95) }),
+            percent(l.cpu),
+            if gpu_known { percent(l.gpu) } else { ("–".into(), white(95)) },
             (bytes(l.mem), Color32::from_rgb(0xF1, 0xF1, 0xF3)),
             (rate(l.io), if l.io >= 1000.0 { MUTED } else { white(95) }),
             (if s.net_known { rate(l.net) } else { "–".into() }, if l.net >= 1000.0 { MUTED } else { white(95) }),
@@ -614,6 +629,9 @@ impl TasksApp {
                         ui.spacing_mut().item_spacing.x = 18.0;
                         ui.label(small(format!("Netzwerk {}", rate(p.net))));
                         ui.label(small(format!("Speicher {} von {}", bytes(p.mem), bytes(s.mem_total))));
+                        if let Some(g) = p.gpu {
+                            ui.label(small(format!("Grafik {} %", g.round())));
+                        }
                         ui.label(small(format!("Prozessor {} %", p.cpu.round())));
                     }
                 });

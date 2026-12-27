@@ -90,6 +90,7 @@ pub enum Icon {
     ChevronDown,
     Program,
     Power,
+    Gpu,
 }
 
 /// Zeichnet ein Liniensymbol (Raster 24 × 24) in `rect`.
@@ -144,6 +145,11 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Power => {
             line(&[(12.0, 3.0), (12.0, 11.0)]);
             line(&[(8.0, 5.5), (5.5, 8.0), (4.5, 12.0), (5.5, 16.0), (8.3, 18.7), (12.0, 19.8), (15.7, 18.7), (18.5, 16.0), (19.5, 12.0), (18.5, 8.0), (16.0, 5.5)]);
+        }
+        Icon::Gpu => {
+            frame(3.0, 6.0, 21.0, 16.0, 1.5);
+            frame(9.0, 8.5, 15.0, 13.5, 2.5);
+            line(&[(6.0, 16.0), (6.0, 19.0), (14.0, 19.0), (14.0, 16.0)]);
         }
         Icon::Program => {
             frame(4.0, 5.0, 20.0, 19.0, 2.0);

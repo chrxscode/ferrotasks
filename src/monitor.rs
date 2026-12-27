@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::gpu::Gpu;
 use crate::net;
 use crate::sys::{self, RawProc};
 
@@ -46,6 +47,8 @@ pub struct Row {
     pub count: u16,
     /// Prozent der gesamten Rechenleistung
     pub cpu: f32,
+    /// Prozent des am stärksten ausgelasteten Rechenwerks der Grafikkarte
+    pub gpu: f32,
     pub mem: u64,
     /// Bytes pro Sekunde
     pub io: f32,
@@ -56,6 +59,8 @@ pub struct Row {
 pub struct Point {
     pub at: Instant,
     pub cpu: f32,
+    /// `None`, solange oder weil Windows dazu nichts meldet
+    pub gpu: Option<f32>,
     pub mem: u64,
     pub net: f32,
     pub rows: Box<[Row]>,
@@ -67,6 +72,7 @@ pub struct Proc {
     pub pid: u32,
     pub created: i64,
     pub cpu: f32,
+    pub gpu: f32,
     pub mem: u64,
     pub io: f32,
     pub net: f32,
@@ -107,6 +113,10 @@ pub fn start(changed: impl Fn() + Send + 'static) -> Shared {
         loop {
             m.step(&out);
             changed();
+            // Das Öffnen dauert fast eine Sekunde, deshalb erst, wenn schon Werte da sind.
+            if m.gpu.is_none() && !out.lock().unwrap().history.is_empty() {
+                m.gpu = Some(Gpu::new());
+            }
             std::thread::sleep(wait);
             wait = if out.lock().unwrap().history.is_empty() { wait } else { EVERY };
         }
@@ -121,6 +131,8 @@ struct Meter {
     prev: HashMap<(u32, i64), (i64, i64)>,
     prev_at: Instant,
     prev_net: u64,
+    /// Außen `None`: noch nicht geöffnet, innen: gibt es hier nicht
+    gpu: Option<Option<Gpu>>,
     app_of: HashMap<(u32, i64), u32>,
     by_key: HashMap<String, u32>,
 }
@@ -134,6 +146,7 @@ impl Meter {
             prev: HashMap::new(),
             prev_at: Instant::now(),
             prev_net: 0,
+            gpu: None,
             app_of: HashMap::new(),
             by_key: HashMap::new(),
         }
@@ -145,6 +158,7 @@ impl Meter {
         let (mem, mem_total) = sys::memory();
         let net = sys::network();
         let per_pid = net::take();
+        let gpu = self.gpu.as_mut().and_then(|g| g.as_mut()?.read());
         let secs = (now - self.prev_at).as_secs_f64().max(0.001);
 
         // Unbekannte Programme nachschlagen, bevor die Oberfläche warten muss.
@@ -168,7 +182,15 @@ impl Meter {
         for (p, b) in procs.iter_mut().filter_map(|p| Some((per_pid.as_ref()?.get(&p.pid)?, p))).map(|(b, p)| (p, *b)) {
             p.net = (b as f64 / secs) as f32;
         }
-        let rows = group(&procs);
+        let mut rows = group(&procs);
+        if let Some(g) = &gpu {
+            let per = g.by(Some);
+            procs.iter_mut().for_each(|p| p.gpu = per.get(&p.pid).copied().unwrap_or(0.0));
+            let app_of: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.app)).collect();
+            let per = g.by(|pid| app_of.get(&pid).copied());
+            rows.iter_mut().for_each(|r| r.gpu = per.get(&r.app).copied().unwrap_or(0.0));
+        }
+        let gpu = gpu.map(|g| g.by(|_| Some(())).get(&()).copied().unwrap_or(0.0));
         self.prev = list.iter().map(|p| ((p.pid, p.created), (p.cpu, p.io))).collect();
         self.app_of.retain(|k, _| self.prev.contains_key(k));
         let net_rate = if first { 0.0 } else { net.saturating_sub(self.prev_net) as f64 / secs };
@@ -182,7 +204,7 @@ impl Meter {
             return; // Raten gibt es erst ab der zweiten Messung.
         }
         s.procs = procs;
-        s.history.push_back(Point { at: now, cpu, mem, net: net_rate as f32, rows });
+        s.history.push_back(Point { at: now, cpu, gpu, mem, net: net_rate as f32, rows });
         while s.history.front().is_some_and(|p| now - p.at > KEEP) {
             s.history.pop_front();
         }
@@ -203,7 +225,7 @@ fn measure(list: &[RawProc], prev: &HashMap<(u32, i64), (i64, i64)>, app_of: &Ha
             continue;
         }
         let Some(app) = app_of.get(&(p.pid, p.created)) else { continue };
-        procs.push(Proc { app: *app, pid: p.pid, created: p.created, cpu, mem: p.mem, io: ((p.io - io0).max(0) as f64 / secs) as f32, net: 0.0 });
+        procs.push(Proc { app: *app, pid: p.pid, created: p.created, cpu, gpu: 0.0, mem: p.mem, io: ((p.io - io0).max(0) as f64 / secs) as f32, net: 0.0 });
     }
     (procs, total)
 }
@@ -211,7 +233,7 @@ fn measure(list: &[RawProc], prev: &HashMap<(u32, i64), (i64, i64)>, app_of: &Ha
 fn group(procs: &[Proc]) -> Box<[Row]> {
     let mut map: HashMap<u32, Row> = HashMap::new();
     for p in procs {
-        let r = map.entry(p.app).or_insert(Row { app: p.app, count: 0, cpu: 0.0, mem: 0, io: 0.0, net: 0.0 });
+        let r = map.entry(p.app).or_insert(Row { app: p.app, count: 0, cpu: 0.0, gpu: 0.0, mem: 0, io: 0.0, net: 0.0 });
         r.count = r.count.saturating_add(1);
         r.cpu += p.cpu;
         r.mem += p.mem;
@@ -261,20 +283,50 @@ pub struct Verdict {
     pub detail: String,
 }
 
+/// Worum es in einer Ansicht geht
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Metric {
+    Cpu,
+    Gpu,
+    Mem,
+}
+
 /// Sagt nur, was gemessen wurde.
-pub fn verdict(p: &Point, apps: &[App], mem_total: u64, live: bool, by_mem: bool) -> Verdict {
+pub fn verdict(p: &Point, apps: &[App], mem_total: u64, live: bool, about: Metric) -> Verdict {
     let label = |r: &Row| apps[r.app as usize].label.clone();
+    let say = |now: &str, then: &str| if live { now.to_string() } else { then.to_string() };
     let mem_top = p.rows.iter().max_by_key(|r| r.mem);
     let cpu_top = p.rows.iter().max_by(|a, b| a.cpu.total_cmp(&b.cpu));
+    let gpu_top = p.rows.iter().max_by(|a, b| a.gpu.total_cmp(&b.gpu));
     let used = p.mem as f64 / mem_total.max(1) as f64;
-    if by_mem || (used > 0.92 && p.cpu < 70.0) {
+    let busy = p.cpu >= 70.0;
+    if about == Metric::Mem || (about == Metric::Cpu && used > 0.92 && !busy) {
         let Some(r) = mem_top else { return Verdict { who: None, text: "Noch keine Werte".into(), detail: String::new() } };
-        let detail = format!("{} von {} sind belegt, davon {} durch dieses Programm.", bytes(p.mem), bytes(mem_total), bytes(r.mem));
         return if used > 0.92 {
-            Verdict { who: None, text: if live { "Der Arbeitsspeicher ist fast voll" } else { "Der Arbeitsspeicher war fast voll" }.into(), detail: format!("Am meisten belegt {}: {}. Belegt sind {} von {}.", label(r), bytes(r.mem), bytes(p.mem), bytes(mem_total)) }
+            let detail = format!("Am meisten belegt {}: {}. Belegt sind {} von {}.", label(r), bytes(r.mem), bytes(p.mem), bytes(mem_total));
+            Verdict { who: None, text: say("Der Arbeitsspeicher ist fast voll", "Der Arbeitsspeicher war fast voll"), detail }
         } else {
-            Verdict { who: Some(label(r)), text: if live { "belegt den meisten Speicher" } else { "belegte den meisten Speicher" }.into(), detail }
+            let detail = format!("{} von {} sind belegt, davon {} durch dieses Programm.", bytes(p.mem), bytes(mem_total), bytes(r.mem));
+            Verdict { who: Some(label(r)), text: say("belegt den meisten Speicher", "belegte den meisten Speicher"), detail }
         };
+    }
+    if let (Some(total), Some(r)) = (p.gpu, gpu_top) {
+        let share = format!("{} % der Grafikkarte, insgesamt {} %.", r.gpu.round(), total.round());
+        if total >= 90.0 && r.gpu >= 50.0 && (about == Metric::Gpu || !busy) {
+            return Verdict { who: Some(label(r)), text: say("lastet die Grafikkarte aus", "hat die Grafikkarte ausgelastet"), detail: share };
+        }
+        // Auch in der Prozessor-Ansicht nicht „bremst nichts“ sagen, wenn die Grafikkarte viel tut.
+        let strong = total >= 70.0 && r.gpu >= 50.0 && !busy;
+        if about == Metric::Gpu || strong {
+            return if r.gpu >= 25.0 {
+                Verdict { who: Some(label(r)), text: say("beschäftigt die Grafikkarte", "hat die Grafikkarte beschäftigt"), detail: share }
+            } else {
+                let detail = if r.gpu < 0.05 { "Kein Programm nutzt sie nennenswert.".into() } else { format!("Am meisten {} {} mit {} %.", say("nutzt sie", "nutzte sie"), label(r), dec(r.gpu)) };
+                Verdict { who: None, text: say("Die Grafikkarte hat wenig zu tun", "Die Grafikkarte hatte wenig zu tun"), detail }
+            };
+        }
+    } else if about == Metric::Gpu {
+        return Verdict { who: None, text: "Zur Grafikkarte gibt es keine Werte".into(), detail: "Direkt nach dem Start dauert es ein paar Sekunden. Manche Systeme melden nichts.".into() };
     }
     let Some(r) = cpu_top else { return Verdict { who: None, text: "Noch keine Werte".into(), detail: String::new() } };
     let share = format!("{} % der Rechenleistung, insgesamt {} %.", r.cpu.round(), p.cpu.round());
@@ -324,13 +376,13 @@ mod tests {
     }
 
     fn at(cpu: f32, rows: Vec<(u32, f32, u64)>, mem: u64) -> Point {
-        Point { at: Instant::now(), cpu, mem, net: 0.0, rows: rows.into_iter().map(|(app, cpu, mem)| Row { app, count: 1, cpu, mem, io: 0.0, net: 0.0 }).collect() }
+        Point { at: Instant::now(), cpu, gpu: None, mem, net: 0.0, rows: rows.into_iter().map(|(app, cpu, mem)| Row { app, count: 1, cpu, gpu: 0.0, mem, io: 0.0, net: 0.0 }).collect() }
     }
 
     #[test]
     fn verdicts() {
         let apps: Vec<App> = ["Godot", "Chrome"].iter().map(|l| App { label: l.to_string(), exe: String::new(), path: None, lock: None }).collect();
-        let v = |p: &Point, live, mem| { let v = verdict(p, &apps, 1000, live, mem); (v.who, v.text) };
+        let v = |p: &Point, live, mem| { let v = verdict(p, &apps, 1000, live, if mem { Metric::Mem } else { Metric::Cpu }); (v.who, v.text) };
         assert_eq!(v(&at(82.0, vec![(0, 70.0, 1), (1, 4.0, 5)], 500), false, false), (Some("Godot".into()), "hat den PC gebremst".into()));
         assert_eq!(v(&at(18.0, vec![(0, 4.0, 1), (1, 6.0, 5)], 500), true, false), (None, "Gerade bremst nichts".into()));
         assert_eq!(v(&at(40.0, vec![(0, 30.0, 1)], 500), true, false), (Some("Godot".into()), "arbeitet gerade viel".into()));
@@ -340,12 +392,35 @@ mod tests {
     }
 
     #[test]
+    fn gpu_verdicts() {
+        let apps: Vec<App> = ["Godot", "Chrome"].iter().map(|l| App { label: l.to_string(), exe: String::new(), path: None, lock: None }).collect();
+        let v = |cpu, gpu, about| {
+            let mut p = at(cpu, vec![(0, 30.0, 1), (1, 40.0, 5)], 500);
+            p.gpu = gpu;
+            p.rows[0].gpu = gpu.unwrap_or(0.0);
+            let v = verdict(&p, &apps, 1000, true, about);
+            (v.who.unwrap_or_default(), v.text)
+        };
+        let full = ("Godot".to_string(), "lastet die Grafikkarte aus".to_string());
+        assert_eq!(v(40.0, Some(97.0), Metric::Cpu), full);
+        assert_eq!(v(40.0, Some(97.0), Metric::Gpu), full);
+        // Ist auch der Prozessor am Anschlag, geht der in seiner Ansicht vor.
+        assert_eq!(v(90.0, Some(97.0), Metric::Cpu).0, "Chrome");
+        assert_eq!(v(40.0, Some(80.0), Metric::Cpu).1, "beschäftigt die Grafikkarte");
+        assert_eq!(v(40.0, Some(60.0), Metric::Cpu).0, "Chrome");
+        assert_eq!(v(40.0, Some(97.0), Metric::Mem).0, "Chrome");
+        assert_eq!(v(40.0, Some(40.0), Metric::Gpu).1, "beschäftigt die Grafikkarte");
+        assert_eq!(v(40.0, Some(3.0), Metric::Gpu).1, "Die Grafikkarte hat wenig zu tun");
+        assert_eq!(v(40.0, None, Metric::Gpu).1, "Zur Grafikkarte gibt es keine Werte");
+    }
+
+    #[test]
     fn nearest_point() {
         let t = Instant::now();
         let mut s = State::default();
         assert!(s.point(None).is_none() && s.point(Some(t)).is_none());
         for i in 0..5 {
-            s.history.push_back(Point { at: t + Duration::from_secs(i * 2), cpu: i as f32, mem: 0, net: 0.0, rows: Box::new([]) });
+            s.history.push_back(Point { at: t + Duration::from_secs(i * 2), cpu: i as f32, gpu: None, mem: 0, net: 0.0, rows: Box::new([]) });
         }
         assert_eq!(s.point(None).unwrap().cpu, 4.0);
         assert_eq!(s.point(Some(t + Duration::from_millis(2900))).unwrap().cpu, 1.0);
