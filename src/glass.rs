@@ -89,6 +89,8 @@ pub enum Icon {
     Chevron,
     ChevronDown,
     Program,
+    Copy,
+    Info,
     Power,
     Gpu,
     Services,
@@ -169,6 +171,15 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(19.0, 8.0), (16.5, 5.6), (13.0, 4.5), (9.0, 5.1), (5.8, 7.8), (4.5, 12.0), (5.8, 16.2), (9.0, 18.9), (13.0, 19.5), (16.8, 18.2), (19.2, 15.0)]);
             line(&[(19.5, 3.5), (19.5, 8.5), (14.5, 8.5)]);
         }
+        Icon::Copy => {
+            frame(8.5, 8.5, 19.5, 19.5, 2.0);
+            line(&[(15.5, 5.0), (15.5, 4.5), (4.5, 4.5), (4.5, 15.5), (5.0, 15.5)]);
+        }
+        Icon::Info => {
+            frame(4.0, 4.0, 20.0, 20.0, 8.0);
+            line(&[(12.0, 11.0), (12.0, 16.0)]);
+            line(&[(12.0, 7.6), (12.0, 8.2)]);
+        }
         Icon::Program => {
             frame(4.0, 5.0, 20.0, 19.0, 2.0);
             line(&[(4.0, 9.0), (20.0, 9.0)]);
@@ -177,6 +188,20 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
 }
 
 /// In Ruhe unsichtbar, beim Darüberfahren und Klicken leicht hervorgehoben.
+/// Zeile in einem Rechtsklick-Menü; `true`, wenn sie gewählt wurde.
+pub fn menu_item(ui: &mut Ui, icon: Icon, text: &str, enabled: bool) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(210.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        highlight(ui, &r);
+    }
+    let c = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(17.0));
+    paint_icon(ui.painter(), c, icon, white(if enabled { 165 } else { 70 }));
+    let color = if enabled { white(225) } else { white(85) };
+    ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::TextStyle::Body.resolve(ui.style()), color);
+    describe(&r, enabled, false, text);
+    r.clicked()
+}
+
 fn highlight(ui: &Ui, r: &Response) {
     let (fill, line) = if r.is_pointer_button_down_on() {
         (30, 62)

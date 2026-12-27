@@ -30,6 +30,10 @@ impl View {
         let ctx = ctx.clone();
         View { services: Services::open(move || ctx.request_repaint()), all: false, selected: None, ask: None }
     }
+
+    pub fn asking(&self) -> bool {
+        self.ask.is_some()
+    }
 }
 
 impl TasksApp {
@@ -57,6 +61,28 @@ impl TasksApp {
         let sel = v.selected.as_ref().and_then(|n| d.list.iter().find(|x| x.name == *n)).cloned();
         let free = d.busy.is_none();
         let mut wish = None;
+        let open = sel.as_ref().filter(|x| x.lock.is_none() && free);
+        let stop = open.is_some_and(|x| x.state == State::Running && x.stoppable);
+        let start = open.is_some_and(|x| x.state == State::Stopped && x.start != services::Start::Disabled);
+        if let Some(x) = sel.as_ref().filter(|_| self.menu.is_some()) {
+            let ferro = self.ferrofiles(s);
+            let mut menu = self.menu;
+            crate::app::popup(ui.ctx(), &mut menu, |ui| {
+                let mut entry = |icon, text, action, on| {
+                    if glass::menu_item(ui, icon, text, on) {
+                        wish = Some((x.clone(), action));
+                    }
+                };
+                if x.state == State::Stopped {
+                    entry(Icon::Play, "Starten", Action::Start, start);
+                } else {
+                    entry(Icon::Reload, "Neu starten", Action::Restart, stop);
+                    entry(Icon::Stop, "Beenden", Action::Stop, stop);
+                }
+                self.file_items(ui, x.path.as_deref(), ferro);
+            });
+            self.menu = menu;
+        }
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.horizontal(|ui| {
@@ -65,7 +91,6 @@ impl TasksApp {
                     v.all = !v.all;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let open = sel.as_ref().filter(|x| x.lock.is_none() && free);
                     let mut button = |icon, text, action, on: bool| {
                         let r = glass::item(ui, icon, text, false, on);
                         if let Some((x, l)) = sel.as_ref().and_then(|x| Some((x, x.lock?))) {
@@ -74,9 +99,8 @@ impl TasksApp {
                             wish = open.map(|x| (x.clone(), action));
                         }
                     };
-                    let stop = open.is_some_and(|x| x.state == State::Running && x.stoppable);
                     if open.is_some_and(|x| x.state == State::Stopped) {
-                        button(Icon::Play, "Starten", Action::Start, open.is_some_and(|x| x.start != services::Start::Disabled));
+                        button(Icon::Play, "Starten", Action::Start, start);
                     } else {
                         button(Icon::Stop, "Beenden", Action::Stop, stop);
                         button(Icon::Reload, "Neu starten", Action::Restart, stop);
@@ -131,7 +155,11 @@ impl TasksApp {
             egui::ScrollArea::vertical().id_salt("dienste").auto_shrink(false).show_rows(ui, ROW, list.len(), |ui, range| {
                 for x in &list[range] {
                     let busy = d.busy.as_ref() == Some(&x.name);
-                    if row(ui, s, x, v.selected.as_ref() == Some(&x.name), busy, self) {
+                    let r = row(ui, s, x, v.selected.as_ref() == Some(&x.name), busy, self);
+                    if r.secondary_clicked() {
+                        self.menu = r.interact_pointer_pos();
+                    }
+                    if r.clicked() || r.secondary_clicked() {
                         v.selected = Some(x.name.clone());
                     }
                 }
@@ -154,8 +182,7 @@ impl TasksApp {
     }
 }
 
-/// `true`, wenn die Zeile angeklickt wurde.
-fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy: bool, app: &mut TasksApp) -> bool {
+fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy: bool, app: &mut TasksApp) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let p = ui.painter().clone();
     if selected {
@@ -197,9 +224,8 @@ fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy:
     let (t, c) = if x.shared { ("geteilt".into(), white(95)) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
     p.text(pos2(right, mid), Align2::RIGHT_CENTER, t, font, c);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{}, {}", x.label, if on { "läuft" } else { "aus" })));
-    let clicked = r.clicked();
     if ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| m.x < end + 25.0) {
-        r.on_hover_ui_at_pointer(|ui| {
+        return r.on_hover_ui_at_pointer(|ui| {
             ui.set_max_width(420.0);
             ui.label(RichText::new(&x.name).color(Color32::WHITE));
             if !x.about.is_empty() {
@@ -210,5 +236,5 @@ fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy:
             }
         });
     }
-    clicked
+    r
 }

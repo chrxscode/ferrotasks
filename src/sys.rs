@@ -213,6 +213,21 @@ pub fn description(path: &Path) -> Option<String> {
     }
 }
 
+/// Öffnet das Windows-Fenster „Eigenschaften“ zu einer Datei.
+pub fn properties(path: &Path) -> bool {
+    use windows::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let file = HSTRING::from(path.as_os_str());
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        lpVerb: w!("properties"),
+        lpFile: windows::core::PCWSTR(file.as_ptr()),
+        nShow: 1,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut i) }.is_ok()
+}
+
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum KillError {
     /// Schon beendet, oder die Nummer gehört inzwischen einem anderen Prozess

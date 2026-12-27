@@ -51,6 +51,10 @@ impl Script {
                 self.up = Some(point());
             }
             "fenster" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(point().to_vec2())),
+            "rechts" => {
+                let b = |pressed| Event::PointerButton { pos: point(), button: PointerButton::Secondary, pressed, modifiers: Default::default() };
+                raw.events.extend([Event::PointerMoved(point()), b(true), b(false)]);
+            }
             "text" => raw.events.push(Event::Text(rest.into())),
             "taste" => {
                 let key = egui::Key::from_name(rest).unwrap();

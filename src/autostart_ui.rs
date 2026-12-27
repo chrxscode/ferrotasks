@@ -35,6 +35,20 @@ fn count(n: usize, one: &str, many: &str) -> String {
 impl TasksApp {
     pub(crate) fn startup_view(&mut self, ui: &mut egui::Ui, s: &State) {
         let Some(st) = &self.startup else { return };
+        // Der Eintrag wird frisch gesucht, er kann inzwischen umgeschaltet sein.
+        let sel = st.selected.as_ref().and_then(|x| st.entries.iter().find(|e| e.same(x))).cloned();
+        if let Some(e) = sel.filter(|_| self.menu.is_some()) {
+            let ferro = self.ferrofiles(s);
+            let mut menu = self.menu;
+            crate::app::popup(ui.ctx(), &mut menu, |ui| {
+                if glass::menu_item(ui, Icon::Power, if e.enabled { "Autostart ausschalten" } else { "Autostart einschalten" }, e.lock.is_none()) {
+                    self.switch(&e);
+                }
+                self.file_items(ui, e.path.as_deref().filter(|_| !e.missing), ferro);
+            });
+            self.menu = menu;
+        }
+        let Some(st) = &self.startup else { return };
         let on = st.entries.iter().filter(|e| e.enabled).count();
         let off = st.entries.len() - on;
         ui.add_space(8.0);
@@ -142,7 +156,10 @@ impl TasksApp {
         }
         if t.clicked() {
             self.switch(e);
-        } else if r.clicked() {
+        } else if r.clicked() || r.secondary_clicked() {
+            if r.secondary_clicked() {
+                self.menu = r.interact_pointer_pos();
+            }
             if let Some(s) = &mut self.startup {
                 s.selected = Some(e.clone());
             }

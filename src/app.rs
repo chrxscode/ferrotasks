@@ -66,6 +66,9 @@ pub struct TasksApp {
     about: Metric,
     pub(crate) startup: Option<crate::autostart_ui::Startup>,
     pub(crate) services: Option<crate::services_ui::View>,
+    /// Offenes Rechtsklick-Menü. Es gilt der Auswahl, nicht der Zeile unter der
+    /// Maus, denn die Zeilen können inzwischen getauscht haben.
+    pub(crate) menu: Option<egui::Pos2>,
     sort: Sort,
     desc: bool,
     /// Betrachteter Zeitpunkt, `None` = jetzt
@@ -108,6 +111,7 @@ impl TasksApp {
             desc: true,
             at: None,
             sel: None,
+            menu: None,
             open: HashSet::new(),
             filter: String::new(),
             order: Vec::new(),
@@ -415,6 +419,46 @@ impl TasksApp {
         }
     }
 
+    /// Rechtsklick-Menü für das ausgewählte Programm oder den Prozess
+    fn process_menu(&mut self, ctx: &egui::Context, s: &State) {
+        let Some(sel) = self.sel.filter(|_| self.menu.is_some()) else { return };
+        let app = &s.apps[sel.app() as usize];
+        let live = self.at.is_none();
+        let many = live && s.procs.iter().filter(|p| p.app == sel.app()).count() > 1;
+        let ferro = self.ferrofiles(s);
+        let mut kill = false;
+        let mut menu = self.menu;
+        popup(ctx, &mut menu, |ui| {
+            kill = glass::menu_item(ui, Icon::Stop, if matches!(sel, Sel::Proc(..)) { "Prozess beenden" } else { "Beenden" }, live && app.lock.is_none());
+            if many {
+                let open = self.open.contains(&sel.app());
+                if glass::menu_item(ui, if open { Icon::ChevronDown } else { Icon::Chevron }, if open { "Prozesse zuklappen" } else { "Prozesse anzeigen" }, true) && !self.open.remove(&sel.app()) {
+                    self.open.insert(sel.app());
+                }
+            }
+            self.file_items(ui, app.path.as_deref(), ferro);
+        });
+        self.menu = menu;
+        if kill {
+            self.ask_kill(s);
+        }
+    }
+
+    /// Menüpunkte rund um die Programmdatei
+    pub(crate) fn file_items(&mut self, ui: &mut egui::Ui, path: Option<&Path>, ferro: Option<PathBuf>) {
+        let there = path.is_some();
+        if glass::menu_item(ui, Icon::Folder, if ferro.is_some() { "In FerroFiles zeigen" } else { "Ordner öffnen" }, there) {
+            self.show_folder(path.unwrap(), ferro);
+        }
+        if glass::menu_item(ui, Icon::Copy, "Pfad kopieren", there) {
+            ui.ctx().copy_text(path.unwrap().display().to_string());
+            self.say("Pfad kopiert", false);
+        }
+        if glass::menu_item(ui, Icon::Info, "Eigenschaften", there) && !sys::properties(path.unwrap()) {
+            self.say("Die Eigenschaften lassen sich nicht öffnen", false);
+        }
+    }
+
     fn ask_kill(&mut self, s: &State) {
         let Some(sel) = self.sel.filter(|_| self.at.is_none()) else { return };
         let app = &s.apps[sel.app() as usize];
@@ -545,8 +589,11 @@ impl TasksApp {
         if toggled && expandable && !self.open.remove(&l.sel.app()) {
             self.open.insert(l.sel.app());
         }
-        if r.clicked() {
+        if r.clicked() || r.secondary_clicked() {
             self.sel = Some(l.sel);
+        }
+        if r.secondary_clicked() {
+            self.menu = r.interact_pointer_pos();
         }
         let mut x = rect.left() + if kid { 54.0 } else { 26.0 };
         if !kid {
@@ -684,6 +731,7 @@ impl eframe::App for TasksApp {
         let shared = self.shared.clone();
         // Die Messung schreibt nur alle zwei Sekunden, Warten ist hier unkritisch.
         let s = shared.lock().unwrap();
+        let had_menu = self.menu.is_some();
         self.background(ui);
         self.titlebar(ui);
         self.footer(ui, &s);
@@ -697,6 +745,7 @@ impl eframe::App for TasksApp {
                     self.services_view(ui, &s);
                     return;
                 }
+                self.process_menu(ui.ctx(), &s);
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
                     self.verdict(ui, &s);
                     ui.add_space(6.0);
@@ -709,14 +758,16 @@ impl eframe::App for TasksApp {
             });
         });
         let typing = ctx.memory(|m| m.focused() == Some(egui::Id::unique("filter")));
-        if self.confirm.is_none() {
+        // Bei offener Rückfrage gehören die Tasten nur ihr.
+        if self.confirm.is_none() && !self.services.as_ref().is_some_and(|v| v.asking()) {
             if !typing && self.processes() && ctx.input(|i| i.key_pressed(Key::Delete)) {
                 self.ask_kill(&s);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::unique("filter")));
             }
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            // Ist ein Menü offen, schließt Esc nur das Menü.
+            if !had_menu && ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.at = None;
                 self.filter.clear();
                 self.order.clear();
@@ -726,6 +777,24 @@ impl eframe::App for TasksApp {
         self.confirm_ui(&ctx);
         self.services_ask(&ctx);
         self.resize(&ctx);
+    }
+}
+
+/// Zeichnet ein Rechtsklick-Menü und schließt es nach einem Klick oder mit Esc.
+pub(crate) fn popup(ctx: &egui::Context, at: &mut Option<egui::Pos2>, content: impl FnOnce(&mut egui::Ui)) {
+    let Some(pos) = *at else { return };
+    let mut open = true;
+    egui::Popup::new(egui::Id::unique("rechtsklick"), ctx.clone(), pos, egui::LayerId::background())
+        .kind(egui::PopupKind::Menu)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(0.0)
+        .open_bool(&mut open)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            content(ui);
+        });
+    if !open {
+        *at = None;
     }
 }
 
