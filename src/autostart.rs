@@ -199,7 +199,7 @@ fn flag(old: Option<&[u8]>, on: bool, now: u64) -> [u8; 12] {
 }
 
 /// Programmdatei aus einer Befehlszeile, auch ohne Anführungszeichen.
-fn program(command: &str) -> Option<PathBuf> {
+pub fn program(command: &str) -> Option<PathBuf> {
     let c = expand(command.trim());
     if let Some(rest) = c.strip_prefix('"') {
         return rest.split('"').next().filter(|p| !p.is_empty()).map(PathBuf::from);

@@ -65,6 +65,7 @@ pub struct TasksApp {
     clear: (egui::Vec2, u8),
     about: Metric,
     pub(crate) startup: Option<crate::autostart_ui::Startup>,
+    pub(crate) services: Option<crate::services_ui::View>,
     sort: Sort,
     desc: bool,
     /// Betrachteter Zeitpunkt, `None` = jetzt
@@ -102,6 +103,7 @@ impl TasksApp {
             clear: Default::default(),
             about: Metric::Cpu,
             startup: std::env::args().any(|a| a == "--autostart").then(crate::autostart_ui::Startup::open),
+            services: std::env::args().any(|a| a == "--dienste").then(|| crate::services_ui::View::open(&cc.egui_ctx)),
             sort: Sort::Cpu,
             desc: true,
             at: None,
@@ -137,6 +139,11 @@ impl TasksApp {
         glass::background(&ui.ctx().layer_painter(egui::LayerId::background()), rect, if self.blur { 0.74 } else { 1.0 });
     }
 
+    /// Zeigt gerade Programme, nicht Autostart oder Dienste.
+    fn processes(&self) -> bool {
+        self.startup.is_none() && self.services.is_none()
+    }
+
     fn titlebar(&mut self, ui: &mut egui::Ui) {
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         Panel::top("title").show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 6, top: 6, bottom: 2 })).show(ui, |ui| {
@@ -151,17 +158,22 @@ impl TasksApp {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
                 glass::paint_icon(ui.painter(), r, Icon::Pulse, ACCENT);
-                ui.label(RichText::new("FerroTasks").size(14.5).color(Color32::WHITE));
-                ui.add_space(8.0);
+                // In schmalen Fenstern brauchen die Ansichten den Platz.
+                if ui.ctx().content_rect().width() > 840.0 {
+                    ui.label(RichText::new("FerroTasks").size(14.5).color(Color32::WHITE));
+                    ui.add_space(4.0);
+                }
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for (icon, name, about, sort) in [
                     (Icon::Cpu, "Prozessor", Metric::Cpu, Sort::Cpu),
                     (Icon::Gpu, "Grafik", Metric::Gpu, Sort::Gpu),
                     (Icon::Memory, "Speicher", Metric::Mem, Sort::Mem),
                 ] {
-                    if glass::item(ui, icon, name, self.startup.is_none() && self.about == about, true).clicked() {
-                        if self.startup.take().is_some() {
+                    if glass::item(ui, icon, name, self.processes() && self.about == about, true).clicked() {
+                        if !self.processes() {
                             self.filter.clear();
                         }
+                        (self.startup, self.services) = (None, None);
                         self.about = about;
                         (self.sort, self.desc) = (sort, true);
                         self.order.clear();
@@ -170,6 +182,12 @@ impl TasksApp {
                 // Erneutes Klicken liest neu ein.
                 if glass::item(ui, Icon::Power, "Autostart", self.startup.is_some(), true).clicked() {
                     self.startup = Some(crate::autostart_ui::Startup::open());
+                    self.services = None;
+                    self.filter.clear();
+                }
+                if glass::item(ui, Icon::Services, "Dienste", self.services.is_some(), true).clicked() && self.services.is_none() {
+                    self.services = Some(crate::services_ui::View::open(ui.ctx()));
+                    self.startup = None;
                     self.filter.clear();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -337,12 +355,12 @@ impl TasksApp {
         out
     }
 
-    pub(crate) fn search(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn search(&mut self, ui: &mut egui::Ui, hint: &str) {
         egui::Frame::new().fill(white(11)).corner_radius(16).inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .id(egui::Id::unique("filter"))
-                    .hint_text("Programm suchen")
+                    .hint_text(hint)
                     .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 7)))
                     .desired_width(170.0),
             );
@@ -355,7 +373,7 @@ impl TasksApp {
     fn tools(&mut self, ui: &mut egui::Ui, s: &State) {
         ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
-            self.search(ui);
+            self.search(ui, "Programm suchen");
             if self.at.is_some() && glass::item(ui, Icon::Play, "Zu jetzt", false, true).clicked() {
                 self.at = None;
             }
@@ -419,30 +437,7 @@ impl TasksApp {
 
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(c) = &self.confirm else { return };
-        let mut go = None;
-        let m = egui::Modal::new(egui::Id::unique("confirm")).frame(egui::Frame::window(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(RichText::new(&c.text).size(16.0).color(Color32::WHITE));
-            ui.label(RichText::new("Nicht Gespeichertes geht dabei verloren.").color(MUTED));
-            ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(RichText::new("Beenden").color(ACCENT)).clicked() {
-                    go = Some(true);
-                }
-                let b = ui.button("Abbrechen");
-                if b.clicked() {
-                    go = Some(false);
-                }
-                // Enter bricht ab, damit nichts aus Versehen beendet wird.
-                if ui.memory(|m| m.focused().is_none()) {
-                    b.request_focus();
-                }
-            });
-        });
-        if m.should_close() {
-            go = go.or(Some(false));
-        }
-        let Some(go) = go else { return };
+        let Some(go) = ask(ctx, &c.text, "Nicht Gespeichertes geht dabei verloren.", "Beenden") else { return };
         let c = self.confirm.take().unwrap();
         if !go {
             return;
@@ -638,7 +633,7 @@ impl TasksApp {
             });
         });
         if restart {
-            match crate::elevate::restart_as_admin(self.startup.is_some()) {
+            match crate::elevate::restart_as_admin(if self.startup.is_some() { " --autostart" } else if self.services.is_some() { " --dienste" } else { "" }) {
                 Ok(()) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 Err(e) => self.say(e, false),
             }
@@ -698,6 +693,10 @@ impl eframe::App for TasksApp {
                     self.startup_view(ui, &s);
                     return;
                 }
+                if self.services.is_some() {
+                    self.services_view(ui, &s);
+                    return;
+                }
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
                     self.verdict(ui, &s);
                     ui.add_space(6.0);
@@ -711,7 +710,7 @@ impl eframe::App for TasksApp {
         });
         let typing = ctx.memory(|m| m.focused() == Some(egui::Id::unique("filter")));
         if self.confirm.is_none() {
-            if !typing && self.startup.is_none() && ctx.input(|i| i.key_pressed(Key::Delete)) {
+            if !typing && self.processes() && ctx.input(|i| i.key_pressed(Key::Delete)) {
                 self.ask_kill(&s);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
@@ -725,8 +724,37 @@ impl eframe::App for TasksApp {
         }
         drop(s);
         self.confirm_ui(&ctx);
+        self.services_ask(&ctx);
         self.resize(&ctx);
     }
+}
+
+/// Rückfrage; `None`, solange noch nicht entschieden ist.
+pub(crate) fn ask(ctx: &egui::Context, title: &str, detail: &str, yes: &str) -> Option<bool> {
+    let mut go = None;
+    let m = egui::Modal::new(egui::Id::unique("confirm")).frame(egui::Frame::window(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(RichText::new(title).size(16.0).color(Color32::WHITE));
+        ui.label(RichText::new(detail).color(MUTED));
+        ui.add_space(8.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button(RichText::new(yes).color(ACCENT)).clicked() {
+                go = Some(true);
+            }
+            let b = ui.button("Abbrechen");
+            if b.clicked() {
+                go = Some(false);
+            }
+            // Enter bricht ab, damit nichts aus Versehen beendet wird.
+            if ui.memory(|m| m.focused().is_none()) {
+                b.request_focus();
+            }
+        });
+    });
+    if m.should_close() {
+        go = go.or(Some(false));
+    }
+    go
 }
 
 fn rate(b: f32) -> String {

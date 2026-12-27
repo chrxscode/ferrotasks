@@ -1,0 +1,435 @@
+//! Windows-Dienste: ansehen, starten und beenden.
+//!
+//! Dienste, ohne die Windows, der Schutz des PCs oder Anti-Cheat nicht
+//! funktionieren, lassen sich hier nicht schalten.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DISABLED, ERROR_SERVICE_NOT_ACTIVE};
+use windows::Win32::System::Services::{
+    CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, ENUM_SERVICE_STATUSW, EnumDependentServicesW, EnumServicesStatusExW, OpenSCManagerW,
+    OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_HANDLE,
+    SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_STOP, SERVICE_ACTIVE, SERVICE_AUTO_START, SERVICE_CONFIG,
+    SERVICE_CONFIG_DELAYED_AUTO_START_INFO, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_STOP, SERVICE_DELAYED_AUTO_START_INFO, SERVICE_DEMAND_START,
+    SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_ENUMERATE_DEPENDENTS, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+    SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
+};
+use windows::core::{Error, HSTRING, PCWSTR, PWSTR};
+
+use crate::monitor::Lock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    Running,
+    Busy,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Start {
+    Auto,
+    Delayed,
+    Manual,
+    Disabled,
+    Unknown,
+}
+
+impl Start {
+    pub fn text(self) -> &'static str {
+        match self {
+            Start::Auto => "Automatisch",
+            Start::Delayed => "Verzögert",
+            Start::Manual => "Bei Bedarf",
+            Start::Disabled => "Deaktiviert",
+            Start::Unknown => "–",
+        }
+    }
+}
+
+/// Eigenschaften, die sich im Betrieb kaum ändern
+#[derive(Clone, Debug, PartialEq)]
+struct Config {
+    start: Start,
+    path: Option<PathBuf>,
+    about: String,
+    windows: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub name: String,
+    pub label: String,
+    pub state: State,
+    /// Nimmt gerade den Befehl zum Beenden an
+    pub stoppable: bool,
+    pub pid: u32,
+    /// Weitere Dienste laufen im selben Prozess.
+    pub shared: bool,
+    pub start: Start,
+    pub path: Option<PathBuf>,
+    pub about: String,
+    /// Gehört zu Windows, nicht zu einem installierten Programm
+    pub windows: bool,
+    pub lock: Option<Lock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub list: Vec<Service>,
+    pub loaded: bool,
+    /// Dienst, an dem gerade gearbeitet wird
+    pub busy: Option<String>,
+    /// Ergebnis der letzten Aktion; `true`: es fehlen Adminrechte
+    pub result: Option<(String, bool)>,
+}
+
+/// Liest im Hintergrund alle zwei Sekunden und führt Aktionen aus, bis es weggeworfen wird.
+pub struct Services {
+    pub shared: Arc<Mutex<Shared>>,
+    send: Sender<(Service, Action)>,
+}
+
+impl Services {
+    pub fn open(changed: impl Fn() + Send + 'static) -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (send, recv) = channel();
+        let out = shared.clone();
+        std::thread::spawn(move || work(&out, &recv, changed));
+        Services { shared, send }
+    }
+
+    pub fn run(&self, s: &Service, a: Action) {
+        self.shared.lock().unwrap().busy = Some(s.name.clone());
+        let _ = self.send.send((s.clone(), a));
+    }
+}
+
+fn work(out: &Mutex<Shared>, recv: &Receiver<(Service, Action)>, changed: impl Fn()) {
+    let mut configs = HashMap::new();
+    loop {
+        if let Some(l) = read(&mut configs) {
+            let mut o = out.lock().unwrap();
+            (o.list, o.loaded) = (l, true);
+        }
+        changed();
+        match recv.recv_timeout(Duration::from_secs(2)) {
+            Ok((s, a)) => {
+                let r = act(&s, a);
+                let done = match a {
+                    Action::Start => "läuft jetzt",
+                    Action::Stop => "ist beendet",
+                    Action::Restart => "wurde neu gestartet",
+                };
+                let mut o = out.lock().unwrap();
+                o.busy = None;
+                o.result = Some(match r {
+                    Ok(()) => (format!("{} {done}", s.label), false),
+                    Err(Fail::Denied) => ("Dienste schalten braucht Administratorrechte".into(), true),
+                    Err(Fail::Other(t)) => (format!("{}: {t}", s.label), false),
+                });
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Fail {
+    Denied,
+    Other(String),
+}
+
+impl From<Error> for Fail {
+    fn from(e: Error) -> Self {
+        let c = e.code();
+        if c == ERROR_ACCESS_DENIED.to_hresult() {
+            Fail::Denied
+        } else if c == ERROR_SERVICE_DISABLED.to_hresult() {
+            Fail::Other("Der Dienst ist deaktiviert".into())
+        } else {
+            Fail::Other(e.message().trim().to_string())
+        }
+    }
+}
+
+struct Handle(SC_HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseServiceHandle(self.0) };
+    }
+}
+
+fn manager() -> Result<Handle, Fail> {
+    Ok(Handle(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE) }?))
+}
+
+fn open(m: &Handle, name: &str, access: u32) -> Result<Handle, Fail> {
+    Ok(Handle(unsafe { OpenServiceW(m.0, &HSTRING::from(name), access) }?))
+}
+
+fn text(p: PWSTR) -> String {
+    // SAFETY: zeigt in den gerade von Windows gefüllten Puffer.
+    if p.is_null() { String::new() } else { unsafe { String::from_utf16_lossy(p.as_wide()) } }
+}
+
+/// Als Bytes, aber passend ausgerichtet für die Strukturen von Windows
+fn as_bytes(b: &mut [u64]) -> &mut [u8] {
+    unsafe { std::slice::from_raw_parts_mut(b.as_mut_ptr().cast(), b.len() * 8) }
+}
+
+fn read(configs: &mut HashMap<String, Config>) -> Option<Vec<Service>> {
+    let m = manager().ok()?;
+    let mut buf = vec![0u64; 32 * 1024];
+    let mut n = 0u32;
+    loop {
+        let (mut need, mut resume) = (0u32, 0u32);
+        let r = unsafe {
+            EnumServicesStatusExW(m.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, Some(as_bytes(&mut buf)), &mut need, &mut n, Some(&mut resume), PCWSTR::null())
+        };
+        match r {
+            Ok(()) => break,
+            // `need` nennt nur den Rest, der nicht mehr hineinpasste.
+            Err(_) if need > 0 => buf.resize(buf.len() + need as usize / 8 + 1024, 0),
+            Err(_) => return None,
+        }
+    }
+    // SAFETY: Windows hat `n` Einträge an den Anfang des Puffers geschrieben.
+    let items = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(), n as usize) };
+    let mut per_pid: HashMap<u32, u32> = HashMap::new();
+    items.iter().for_each(|i| *per_pid.entry(i.ServiceStatusProcess.dwProcessId).or_default() += 1);
+    let mut list: Vec<Service> = items
+        .iter()
+        .map(|i| {
+            let name = text(i.lpServiceName);
+            let st = &i.ServiceStatusProcess;
+            let lock = lock_of(&name);
+            let c = configs.entry(name.clone()).or_insert_with(|| config(&m, &name, lock)).clone();
+            Service {
+                label: Some(text(i.lpDisplayName)).filter(|l| !l.is_empty()).unwrap_or_else(|| name.clone()),
+                state: match st.dwCurrentState {
+                    SERVICE_RUNNING => State::Running,
+                    SERVICE_STOPPED => State::Stopped,
+                    _ => State::Busy,
+                },
+                stoppable: st.dwControlsAccepted & SERVICE_ACCEPT_STOP != 0,
+                pid: st.dwProcessId,
+                shared: st.dwProcessId != 0 && per_pid[&st.dwProcessId] > 1,
+                start: c.start,
+                path: c.path,
+                about: c.about,
+                windows: c.windows,
+                lock,
+                name,
+            }
+        })
+        .collect();
+    list.sort_by_cached_key(|s| s.label.to_lowercase());
+    Some(list)
+}
+
+fn config(m: &Handle, name: &str, lock: Option<Lock>) -> Config {
+    let mut c = Config { start: Start::Unknown, path: None, about: String::new(), windows: lock != Some(Lock::AntiCheat) };
+    // Anti-Cheat wird nicht einmal zum Lesen geöffnet.
+    if lock == Some(Lock::AntiCheat) {
+        return c;
+    }
+    let Ok(h) = open(m, name, SERVICE_QUERY_CONFIG) else { return c };
+    // Größer erlaubt Windows hier nicht.
+    let mut buf = vec![0u64; 1024];
+    let mut need = 0u32;
+    let q = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+    if unsafe { QueryServiceConfigW(h.0, Some(q), 8192, &mut need) }.is_err() {
+        return c;
+    }
+    let q = unsafe { &*q };
+    c.start = match q.dwStartType {
+        SERVICE_AUTO_START => Start::Auto,
+        SERVICE_DEMAND_START => Start::Manual,
+        SERVICE_DISABLED => Start::Disabled,
+        _ => Start::Unknown,
+    };
+    c.path = crate::autostart::program(&text(q.lpBinaryPathName));
+    c.windows = c.path.as_ref().is_none_or(|p| of_windows(&p.to_string_lossy()));
+    let mut more = |what: SERVICE_CONFIG| {
+        let mut need = 0u32;
+        unsafe { QueryServiceConfig2W(h.0, what, Some(as_bytes(&mut buf)), &mut need) }.is_ok().then_some(buf.as_ptr())
+    };
+    if let Some(p) = more(SERVICE_CONFIG_DELAYED_AUTO_START_INFO) {
+        if c.start == Start::Auto && unsafe { &*p.cast::<SERVICE_DELAYED_AUTO_START_INFO>() }.fDelayedAutostart.as_bool() {
+            c.start = Start::Delayed;
+        }
+    }
+    if let Some(p) = more(SERVICE_CONFIG_DESCRIPTION) {
+        c.about = text(unsafe { &*p.cast::<SERVICE_DESCRIPTIONW>() }.lpDescription);
+    }
+    c
+}
+
+/// Treiberpakete liegen auch im Windows-Ordner, stammen aber von anderen Herstellern.
+fn of_windows(path: &str) -> bool {
+    let p = path.to_lowercase();
+    (p.contains(r":\windows\") && !p.contains(r"\driverstore\")) || p.contains(r"\microsoft\windows defender\") || p.contains(r":\program files\windows ")
+}
+
+fn lock_of(name: &str) -> Option<Lock> {
+    let n = name.to_lowercase();
+    let any = |l: &[&str]| l.iter().any(|x| n.starts_with(x));
+    let is = |l: &[&str]| l.contains(&n.as_str());
+    if is(&["vgc", "beservice", "faceit", "faceitservice", "pnkbstra", "pnkbstrb"]) || any(&["easyanticheat", "battleye"]) {
+        Some(Lock::AntiCheat)
+    } else if is(&["windefend", "wdnissvc", "mdcoresvc", "sense", "securityhealthservice", "wscsvc", "mpssvc", "bfe"]) || any(&["webthreatdef"]) {
+        Some(Lock::Security)
+    } else if is(&[
+        "rpcss", "rpceptmapper", "dcomlaunch", "lsm", "samss", "plugplay", "power", "brokerinfrastructure", "systemeventsbroker", "profsvc", "usermanager",
+        "coremessagingregistrar", "eventlog", "schedule", "gpsvc", "cryptsvc", "trustedinstaller", "keyiso", "vaultsvc", "netlogon",
+        "staterepository", "appxsvc", "winmgmt", "nsi", "deviceinstall", "msiserver", "themes", "eventsystem", "sens", "timebrokersvc", "textinputmanagementservice",
+    ]) {
+        Some(Lock::Windows)
+    } else {
+        None
+    }
+}
+
+/// Laufende Dienste, die mit beendet werden müssen, in der nötigen Reihenfolge: (Name, Anzeigename)
+pub fn dependents(name: &str) -> Vec<(String, String)> {
+    let Ok(h) = manager().and_then(|m| open(&m, name, SERVICE_ENUMERATE_DEPENDENTS)) else { return Vec::new() };
+    let mut buf = vec![0u64; 8 * 1024];
+    let (mut need, mut n) = (0u32, 0u32);
+    if unsafe { EnumDependentServicesW(h.0, SERVICE_ACTIVE, Some(buf.as_mut_ptr().cast()), (buf.len() * 8) as u32, &mut need, &mut n) }.is_err() {
+        return Vec::new();
+    }
+    let l = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<ENUM_SERVICE_STATUSW>(), n as usize) };
+    l.iter().map(|d| (text(d.lpServiceName), text(d.lpDisplayName))).collect()
+}
+
+/// Führt die Aktion aus und wartet, bis der Dienst wirklich so weit ist.
+fn act(s: &Service, a: Action) -> Result<(), Fail> {
+    if let Some(l) = s.lock {
+        return Err(Fail::Other(l.text().into()));
+    }
+    let m = manager()?;
+    let deps = if a == Action::Start { Vec::new() } else { dependents(&s.name) };
+    if let Some(d) = deps.iter().find(|d| lock_of(&d.0).is_some()) {
+        return Err(Fail::Other(format!("Davon hängt {} ab, das nicht beendet werden darf", d.1)));
+    }
+    if a != Action::Start {
+        // Rechte prüfen, bevor abhängige Dienste angehalten werden.
+        open(&m, &s.name, SERVICE_STOP | if a == Action::Restart { SERVICE_START } else { 0 })?;
+        for d in &deps {
+            stop(&m, &d.0)?;
+        }
+        stop(&m, &s.name)?;
+    }
+    if a != Action::Stop {
+        start(&m, &s.name)?;
+        for d in deps.iter().rev() {
+            start(&m, &d.0)?;
+        }
+    }
+    Ok(())
+}
+
+fn stop(m: &Handle, name: &str) -> Result<(), Fail> {
+    let h = open(m, name, SERVICE_STOP | SERVICE_QUERY_STATUS)?;
+    let mut st = SERVICE_STATUS::default();
+    match unsafe { ControlService(h.0, SERVICE_CONTROL_STOP, &mut st) } {
+        Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
+        r => r?,
+    }
+    wait(&h, true)
+}
+
+fn start(m: &Handle, name: &str) -> Result<(), Fail> {
+    let h = open(m, name, SERVICE_START | SERVICE_QUERY_STATUS)?;
+    match unsafe { StartServiceW(h.0, None) } {
+        Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => return Ok(()),
+        r => r?,
+    }
+    wait(&h, false)
+}
+
+fn wait(h: &Handle, stopped: bool) -> Result<(), Fail> {
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut buf = [0u64; size_of::<SERVICE_STATUS_PROCESS>().div_ceil(8)];
+    loop {
+        let mut need = 0u32;
+        unsafe { QueryServiceStatusEx(h.0, SC_STATUS_PROCESS_INFO, Some(as_bytes(&mut buf)), &mut need) }?;
+        let now = unsafe { &*buf.as_ptr().cast::<SERVICE_STATUS_PROCESS>() }.dwCurrentState;
+        if now == if stopped { SERVICE_STOPPED } else { SERVICE_RUNNING } {
+            return Ok(());
+        }
+        if !stopped && now == SERVICE_STOPPED {
+            // Manche Dienste erledigen etwas und beenden sich dann selbst.
+            return Err(Fail::Other("Der Dienst hat sich gleich wieder beendet".into()));
+        }
+        if Instant::now() > end {
+            return Err(Fail::Other("Der Dienst reagiert seit 30 Sekunden nicht".into()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whose_service() {
+        assert!(of_windows(r"C:\WINDOWS\system32\svchost.exe"));
+        assert!(of_windows(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4\MsMpEng.exe"));
+        assert!(!of_windows(r"C:\WINDOWS\System32\DriverStore\FileRepository\hp.inf\hp.exe"));
+        assert!(!of_windows(r"C:\Program Files\WindowsApps\Claude\x.exe"));
+        assert!(!of_windows(r"C:\Program Files\PDF24\pdf24.exe"));
+    }
+
+    #[test]
+    fn locks() {
+        assert_eq!(lock_of("vgc"), Some(Lock::AntiCheat));
+        assert_eq!(lock_of("EasyAntiCheat_EOS"), Some(Lock::AntiCheat));
+        assert_eq!(lock_of("WinDefend"), Some(Lock::Security));
+        assert_eq!(lock_of("RpcSs"), Some(Lock::Windows));
+        assert_eq!(lock_of("Spooler"), None);
+        assert_eq!(lock_of("PDF24"), None);
+    }
+
+    #[test]
+    fn reads_and_refuses() {
+        let l = read(&mut HashMap::new()).unwrap();
+        assert!(l.len() > 50);
+        let rpc = l.iter().find(|s| s.name.eq_ignore_ascii_case("RpcSs")).unwrap();
+        assert!(rpc.state == State::Running && rpc.windows && rpc.start == Start::Auto && !rpc.about.is_empty());
+        for a in [Action::Start, Action::Stop, Action::Restart] {
+            assert!(matches!(act(rpc, a), Err(Fail::Other(_))));
+        }
+        // Ohne Adminrechte: abgelehnt, bevor irgendetwas geschieht.
+        if !crate::elevate::is_admin() {
+            let spooler = l.iter().find(|s| s.name.eq_ignore_ascii_case("Spooler")).unwrap();
+            assert_eq!(act(spooler, Action::Restart), Err(Fail::Denied));
+        }
+    }
+
+    #[test]
+    #[ignore = "gibt nur Werte aus"]
+    fn print_services() {
+        let mut c = HashMap::new();
+        for _ in 0..2 {
+            let t = Instant::now();
+            println!("{} Dienste in {} ms", read(&mut c).unwrap().len(), t.elapsed().as_millis());
+        }
+        for s in read(&mut c).unwrap() {
+            println!("D|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}", s.name, s.state, s.start, s.pid, s.stoppable, s.windows, s.lock, s.label);
+        }
+    }
+}

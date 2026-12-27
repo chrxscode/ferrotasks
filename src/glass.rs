@@ -91,6 +91,9 @@ pub enum Icon {
     Program,
     Power,
     Gpu,
+    Services,
+    Windows,
+    Reload,
 }
 
 /// Zeichnet ein Liniensymbol (Raster 24 × 24) in `rect`.
@@ -150,6 +153,21 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             frame(3.0, 6.0, 21.0, 16.0, 1.5);
             frame(9.0, 8.5, 15.0, 13.5, 2.5);
             line(&[(6.0, 16.0), (6.0, 19.0), (14.0, 19.0), (14.0, 16.0)]);
+        }
+        Icon::Services => {
+            for y in [4.0, 10.0, 16.0] {
+                frame(4.0, y, 20.0, y + 4.0, 1.0);
+                line(&[(7.0, y + 2.0), (9.0, y + 2.0)]);
+            }
+        }
+        Icon::Windows => {
+            for (x, y) in [(4.5, 4.5), (13.0, 4.5), (4.5, 13.0), (13.0, 13.0)] {
+                frame(x, y, x + 6.5, y + 6.5, 0.5);
+            }
+        }
+        Icon::Reload => {
+            line(&[(19.0, 8.0), (16.5, 5.6), (13.0, 4.5), (9.0, 5.1), (5.8, 7.8), (4.5, 12.0), (5.8, 16.2), (9.0, 18.9), (13.0, 19.5), (16.8, 18.2), (19.2, 15.0)]);
+            line(&[(19.5, 3.5), (19.5, 8.5), (14.5, 8.5)]);
         }
         Icon::Program => {
             frame(4.0, 5.0, 20.0, 19.0, 2.0);

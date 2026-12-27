@@ -48,7 +48,7 @@ impl TasksApp {
         ui.scope(|ui| {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.horizontal(|ui| {
-                self.search(ui);
+                self.search(ui, "Programm suchen");
                 let path = self.startup.as_ref().and_then(|s| s.selected.as_ref()).filter(|e| !e.missing).and_then(|e| e.path.clone());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let ferro = self.ferrofiles(s);

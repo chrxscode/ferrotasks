@@ -11,6 +11,8 @@ mod monitor;
 mod net;
 #[cfg(debug_assertions)]
 mod script;
+mod services;
+mod services_ui;
 mod sys;
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};

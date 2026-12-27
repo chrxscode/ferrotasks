@@ -1,0 +1,214 @@
+//! Ansicht „Dienste“: Zustand, Startart und Speicher, dazu Starten und Beenden.
+
+use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, pos2, vec2};
+
+use crate::app::{MUTED, ROW, TasksApp};
+use crate::glass::{self, ACCENT, Icon, white};
+use crate::monitor::{self, bytes};
+use crate::services::{self, Action, Service, Services, State};
+
+const TEXT: Color32 = Color32::from_rgb(0xF1, 0xF1, 0xF3);
+/// Breite der Spalten Zustand, Startet, Speicher
+const COLS: [f32; 3] = [100.0, 110.0, 80.0];
+
+pub struct View {
+    services: Services,
+    /// Auch Dienste zeigen, die zu Windows gehören
+    all: bool,
+    selected: Option<String>,
+    ask: Option<Ask>,
+}
+
+struct Ask {
+    service: Service,
+    action: Action,
+    detail: String,
+}
+
+impl View {
+    pub fn open(ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        View { services: Services::open(move || ctx.request_repaint()), all: false, selected: None, ask: None }
+    }
+}
+
+impl TasksApp {
+    pub(crate) fn services_view(&mut self, ui: &mut egui::Ui, s: &monitor::State) {
+        let Some(mut v) = self.services.take() else { return };
+        let shared = v.services.shared.clone();
+        let mut d = shared.lock().unwrap();
+        if let Some((t, denied)) = d.result.take() {
+            self.say(t, denied && !self.admin);
+        }
+        let running = d.list.iter().filter(|x| x.state != State::Stopped).count();
+        let own = d.list.iter().filter(|x| x.state != State::Stopped && !x.windows).count();
+        ui.add_space(8.0);
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+            let (t, sub) = if d.loaded {
+                (format!("{running} Dienste laufen im Hintergrund"), format!("Davon {own} von installierten Programmen und Treibern, der Rest gehört zu Windows."))
+            } else {
+                ("Dienste werden gelesen …".into(), " ".into())
+            };
+            ui.label(RichText::new(t).size(19.0).color(Color32::WHITE));
+            ui.label(RichText::new(sub).color(MUTED));
+        });
+        ui.add_space(10.0);
+
+        let sel = v.selected.as_ref().and_then(|n| d.list.iter().find(|x| x.name == *n)).cloned();
+        let free = d.busy.is_none();
+        let mut wish = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.horizontal(|ui| {
+                self.search(ui, "Dienst suchen");
+                if glass::item(ui, Icon::Windows, "Auch von Windows", v.all, true).clicked() {
+                    v.all = !v.all;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let open = sel.as_ref().filter(|x| x.lock.is_none() && free);
+                    let mut button = |icon, text, action, on: bool| {
+                        let r = glass::item(ui, icon, text, false, on);
+                        if let Some((x, l)) = sel.as_ref().and_then(|x| Some((x, x.lock?))) {
+                            r.on_hover_text(format!("{} {}", x.label, l.text()));
+                        } else if r.clicked() {
+                            wish = open.map(|x| (x.clone(), action));
+                        }
+                    };
+                    let stop = open.is_some_and(|x| x.state == State::Running && x.stoppable);
+                    if open.is_some_and(|x| x.state == State::Stopped) {
+                        button(Icon::Play, "Starten", Action::Start, open.is_some_and(|x| x.start != services::Start::Disabled));
+                    } else {
+                        button(Icon::Stop, "Beenden", Action::Stop, stop);
+                        button(Icon::Reload, "Neu starten", Action::Restart, stop);
+                    }
+                });
+            });
+        });
+        if let Some((service, action)) = wish {
+            if action == Action::Start {
+                drop(d);
+                v.services.run(&service, action);
+                d = shared.lock().unwrap();
+            } else if !self.admin && !(cfg!(debug_assertions) && std::env::var_os("FERROTASKS_UEBUNG").is_some()) {
+                // (Im Übungsmodus lässt sich die Rückfrage auch ohne Adminrechte ansehen.)
+                self.say("Dienste schalten braucht Administratorrechte", true);
+            } else {
+                let deps = services::dependents(&service.name);
+                let also = deps.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(", ");
+                let detail = match (deps.is_empty(), action) {
+                    (false, Action::Stop) => format!("Davon abhängige Dienste werden mit beendet: {also}"),
+                    (false, _) => format!("Davon abhängige Dienste starten mit neu: {also}"),
+                    (_, Action::Stop) => "Programme, die ihn brauchen, funktionieren dann eventuell nicht mehr.".into(),
+                    _ => "Er ist dabei kurz nicht verfügbar.".into(),
+                };
+                v.ask = Some(Ask { service, action, detail });
+            }
+        }
+        ui.add_space(2.0);
+
+        let q = self.filter.trim().to_lowercase();
+        // Wer sucht, findet auch die Dienste von Windows.
+        let list: Vec<&Service> = d
+            .list
+            .iter()
+            .filter(|x| if q.is_empty() { v.all || !x.windows } else { x.label.to_lowercase().contains(&q) || x.name.to_lowercase().contains(&q) })
+            .collect();
+        egui::Frame::new().fill(Color32::from_black_alpha(80)).corner_radius(10).inner_margin(6).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+            let right = head.right() - 14.0;
+            let put = |x: f32, a: Align2, t: &str| ui.painter().text(pos2(x, head.center().y), a, t, FontId::proportional(12.0), MUTED);
+            put(head.left() + 10.0, Align2::LEFT_CENTER, "Name");
+            put(right - COLS.iter().sum::<f32>(), Align2::LEFT_CENTER, "Zustand");
+            put(right - COLS[1] - COLS[2], Align2::LEFT_CENTER, "Startet");
+            put(right, Align2::RIGHT_CENTER, "Speicher");
+            if list.is_empty() {
+                ui.add_space(10.0);
+                ui.label(RichText::new(if d.loaded { "  Kein Dienst mit diesem Namen" } else { "  Einen Moment …" }).color(MUTED));
+                return;
+            }
+            egui::ScrollArea::vertical().id_salt("dienste").auto_shrink(false).show_rows(ui, ROW, list.len(), |ui, range| {
+                for x in &list[range] {
+                    let busy = d.busy.as_ref() == Some(&x.name);
+                    if row(ui, s, x, v.selected.as_ref() == Some(&x.name), busy, self) {
+                        v.selected = Some(x.name.clone());
+                    }
+                }
+            });
+        });
+        drop(d);
+        self.services = Some(v);
+    }
+
+    /// Rückfrage vor dem Beenden oder Neustarten
+    pub(crate) fn services_ask(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.services.as_ref().and_then(|v| v.ask.as_ref()) else { return };
+        let (verb, yes) = if a.action == Action::Stop { ("beenden", "Beenden") } else { ("neu starten", "Neu starten") };
+        let Some(go) = crate::app::ask(ctx, &format!("Dienst „{}“ {verb}?", a.service.label), &a.detail, yes) else { return };
+        if let Some(v) = &mut self.services {
+            if let Some(a) = v.ask.take().filter(|_| go) {
+                v.services.run(&a.service, a.action);
+            }
+        }
+    }
+}
+
+/// `true`, wenn die Zeile angeklickt wurde.
+fn row(ui: &mut egui::Ui, s: &monitor::State, x: &Service, selected: bool, busy: bool, app: &mut TasksApp) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let p = ui.painter().clone();
+    if selected {
+        p.rect_filled(rect, 8.0, ACCENT.gamma_multiply(0.17));
+    } else if r.hovered() {
+        p.rect_filled(rect, 8.0, white(14));
+    }
+    let mid = rect.center().y;
+    let on = x.state != State::Stopped;
+    let ir = Rect::from_center_size(pos2(rect.left() + 21.0, mid), vec2(18.0, 18.0));
+    match x.path.as_deref().and_then(|p| app.icon(ui.ctx(), p)) {
+        Some(t) => {
+            p.image(t.id(), ir, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), if on { Color32::WHITE } else { white(120) });
+        }
+        None => glass::paint_icon(&p, ir, Icon::Program, white(140)),
+    }
+    let right = rect.right() - 14.0;
+    let state_x = right - COLS.iter().sum::<f32>();
+    let font = FontId::proportional(13.5);
+    let left = rect.left() + 40.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(x.label.clone(), font.clone(), if on { TEXT } else { white(130) });
+    job.wrap = egui::text::TextWrapping::truncate_at_width((state_x - left - 34.0).max(40.0));
+    let g = p.layout_job(job);
+    let end = left + g.size().x;
+    p.galley(pos2(left, mid - g.size().y / 2.0), g, TEXT);
+    if x.lock.is_some() {
+        glass::paint_icon(&p, Rect::from_center_size(pos2(end + 15.0, mid), vec2(14.0, 14.0)), Icon::Lock, white(120));
+    }
+    let (t, c) = match x.state {
+        _ if busy => ("Moment …", ACCENT),
+        State::Running => ("Läuft", TEXT),
+        State::Busy => ("Wechselt", ACCENT),
+        State::Stopped => ("Aus", white(95)),
+    };
+    p.text(pos2(state_x, mid), Align2::LEFT_CENTER, t, font.clone(), c);
+    p.text(pos2(right - COLS[1] - COLS[2], mid), Align2::LEFT_CENTER, x.start.text(), font.clone(), MUTED);
+    // Teilen sich mehrere Dienste einen Prozess, lässt sich der Speicher nicht zuordnen.
+    let mem = s.procs.iter().find(|p| p.pid == x.pid && x.pid != 0).map(|p| p.mem);
+    let (t, c) = if x.shared { ("geteilt".into(), white(95)) } else { mem.map_or(("–".into(), white(95)), |m| (bytes(m), TEXT)) };
+    p.text(pos2(right, mid), Align2::RIGHT_CENTER, t, font, c);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{}, {}", x.label, if on { "läuft" } else { "aus" })));
+    let clicked = r.clicked();
+    if ui.input(|i| i.pointer.hover_pos()).is_some_and(|m| m.x < end + 25.0) {
+        r.on_hover_ui_at_pointer(|ui| {
+            ui.set_max_width(420.0);
+            ui.label(RichText::new(&x.name).color(Color32::WHITE));
+            if !x.about.is_empty() {
+                ui.label(&x.about);
+            }
+            if let Some(l) = x.lock {
+                ui.label(RichText::new(format!("{} {}", x.label, l.text())).color(ACCENT));
+            }
+        });
+    }
+    clicked
+}
