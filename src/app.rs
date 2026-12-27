@@ -10,8 +10,8 @@ use crate::glass::{self, ACCENT, Icon, white};
 use crate::monitor::{self, KEEP, Lock, Proc, Shared, State, bytes, dec};
 use crate::sys::{self, KillError};
 
-const MUTED: Color32 = Color32::from_rgb(0xA9, 0xA9, 0xAE);
-const ROW: f32 = 32.0;
+pub(crate) const MUTED: Color32 = Color32::from_rgb(0xA9, 0xA9, 0xAE);
+pub(crate) const ROW: f32 = 32.0;
 /// Breite der Spalten CPU, Speicher, Ein-/Ausgabe, Netzwerk
 const COLS: [f32; 4] = [76.0, 86.0, 100.0, 90.0];
 
@@ -62,20 +62,21 @@ pub struct TasksApp {
     blur: bool,
     clear: (egui::Vec2, u8),
     by_mem: bool,
+    pub(crate) startup: Option<crate::autostart_ui::Startup>,
     sort: Sort,
     desc: bool,
     /// Betrachteter Zeitpunkt, `None` = jetzt
     at: Option<Instant>,
     sel: Option<Sel>,
     open: HashSet<u32>,
-    filter: String,
+    pub(crate) filter: String,
     /// Reihenfolge bleibt stehen, solange die Maus über der Liste ist.
     order: Vec<u32>,
     hover_list: bool,
     icons: HashMap<PathBuf, Option<egui::TextureHandle>>,
     confirm: Option<Confirm>,
     message: Option<(String, bool, Instant)>,
-    admin: bool,
+    pub(crate) admin: bool,
     /// FerroFiles.exe im selben Ordner
     neighbour: Option<PathBuf>,
     #[cfg(debug_assertions)]
@@ -98,6 +99,7 @@ impl TasksApp {
             hwnd,
             clear: Default::default(),
             by_mem: false,
+            startup: std::env::args().any(|a| a == "--autostart").then(crate::autostart_ui::Startup::open),
             sort: Sort::Cpu,
             desc: true,
             at: None,
@@ -116,7 +118,7 @@ impl TasksApp {
         }
     }
 
-    fn say(&mut self, text: impl Into<String>, denied: bool) {
+    pub(crate) fn say(&mut self, text: impl Into<String>, denied: bool) {
         self.message = Some((text.into(), denied, Instant::now()));
     }
 
@@ -150,11 +152,19 @@ impl TasksApp {
                 ui.label(RichText::new("FerroTasks").size(14.5).color(Color32::WHITE));
                 ui.add_space(8.0);
                 for (icon, name, mem) in [(Icon::Cpu, "Prozessor", false), (Icon::Memory, "Speicher", true)] {
-                    if glass::item(ui, icon, name, self.by_mem == mem, true).clicked() {
+                    if glass::item(ui, icon, name, self.startup.is_none() && self.by_mem == mem, true).clicked() {
+                        if self.startup.take().is_some() {
+                            self.filter.clear();
+                        }
                         self.by_mem = mem;
                         (self.sort, self.desc) = (if mem { Sort::Mem } else { Sort::Cpu }, true);
                         self.order.clear();
                     }
+                }
+                // Erneutes Klicken liest neu ein.
+                if glass::item(ui, Icon::Power, "Autostart", self.startup.is_some(), true).clicked() {
+                    self.startup = Some(crate::autostart_ui::Startup::open());
+                    self.filter.clear();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -315,21 +325,25 @@ impl TasksApp {
         out
     }
 
+    pub(crate) fn search(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(white(11)).corner_radius(16).inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .id(egui::Id::unique("filter"))
+                    .hint_text("Programm suchen")
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 7)))
+                    .desired_width(170.0),
+            );
+            if r.changed() {
+                self.order.clear();
+            }
+        });
+    }
+
     fn tools(&mut self, ui: &mut egui::Ui, s: &State) {
         ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
-            egui::Frame::new().fill(white(11)).corner_radius(16).inner_margin(egui::Margin::symmetric(12, 0)).show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(egui::Id::unique("filter"))
-                        .hint_text("Programm suchen")
-                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 7)))
-                        .desired_width(170.0),
-                );
-                if r.changed() {
-                    self.order.clear();
-                }
-            });
+            self.search(ui);
             if self.at.is_some() && glass::item(ui, Icon::Play, "Zu jetzt", false, true).clicked() {
                 self.at = None;
             }
@@ -355,12 +369,12 @@ impl TasksApp {
     }
 
     /// FerroFiles, wenn es gerade läuft oder neben FerroTasks liegt
-    fn ferrofiles(&self, s: &State) -> Option<PathBuf> {
+    pub(crate) fn ferrofiles(&self, s: &State) -> Option<PathBuf> {
         let running = s.procs.iter().map(|p| &s.apps[p.app as usize]).find(|a| a.exe.eq_ignore_ascii_case("FerroFiles.exe"));
         running.and_then(|a| a.path.clone()).or_else(|| self.neighbour.clone())
     }
 
-    fn show_folder(&mut self, path: &Path, ferrofiles: Option<PathBuf>) {
+    pub(crate) fn show_folder(&mut self, path: &Path, ferrofiles: Option<PathBuf>) {
         use std::os::windows::process::CommandExt;
         let r = match (ferrofiles, path.parent()) {
             (Some(f), Some(dir)) => std::process::Command::new(f).arg(dir).spawn(),
@@ -434,7 +448,7 @@ impl TasksApp {
         }
     }
 
-    fn icon(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    pub(crate) fn icon(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
         if let Some(t) = self.icons.get(path) {
             return t.clone();
         }
@@ -606,7 +620,7 @@ impl TasksApp {
             });
         });
         if restart {
-            match crate::elevate::restart_as_admin() {
+            match crate::elevate::restart_as_admin(self.startup.is_some()) {
                 Ok(()) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 Err(e) => self.say(e, false),
             }
@@ -662,6 +676,10 @@ impl eframe::App for TasksApp {
         self.footer(ui, &s);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
+                if self.startup.is_some() {
+                    self.startup_view(ui, &s);
+                    return;
+                }
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
                     self.verdict(ui, &s);
                     ui.add_space(6.0);
@@ -675,7 +693,7 @@ impl eframe::App for TasksApp {
         });
         let typing = ctx.memory(|m| m.focused() == Some(egui::Id::unique("filter")));
         if self.confirm.is_none() {
-            if !typing && ctx.input(|i| i.key_pressed(Key::Delete)) {
+            if !typing && self.startup.is_none() && ctx.input(|i| i.key_pressed(Key::Delete)) {
                 self.ask_kill(&s);
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {

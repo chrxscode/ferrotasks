@@ -234,14 +234,14 @@ fn describe(p: &RawProc, path: Option<String>) -> App {
     App { label, exe: p.name.clone(), path: path.map(PathBuf::from), lock }
 }
 
-fn lock_of(name: &str, path: Option<&str>, session: u32, pid: u32) -> Option<Lock> {
+pub fn lock_of(name: &str, path: Option<&str>, session: u32, pid: u32) -> Option<Lock> {
     let n = name.to_lowercase();
     let any = |list: &[&str]| list.iter().any(|x| n.starts_with(x));
     if pid == std::process::id() {
         Some(Lock::Myself)
     } else if any(&["valorant", "vgc.exe", "vgtray", "easyanticheat", "beservice", "faceit"]) {
         Some(Lock::AntiCheat)
-    } else if any(&["msmpeng", "nissrv", "mpdefendercoreservice", "securityhealthservice", "sense"]) {
+    } else if any(&["msmpeng", "nissrv", "mpdefendercoreservice", "securityhealth", "sense"]) {
         Some(Lock::Security)
     } else {
         let windows = ["system", "registry", "secure system", "memory compression", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe",
